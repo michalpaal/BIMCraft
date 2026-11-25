@@ -28,6 +28,7 @@ rayon = { workspace = true }
 ttf-parser = { workspace = true }
 proj4rs = { workspace = true }
 crs-definitions = { workspace = true }
+laz = { workspace = true }
 
 zip = { version = "9.2.0", default-features = false, features = ["deflate-flate2"] }
 quick-xml = "0.41"
