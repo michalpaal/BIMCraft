@@ -464,6 +464,23 @@ pub static ALL: &[Command] = &[
          level gets one, listed in `made`, all in one step",
         scan_levels,
     ),
+    edit(
+        "scan_walls",
+        ui_msg!("Scan Walls"),
+        &[],
+        "{cloud, level?, band?: [lo, hi], spacing?, min_length?, apply?} finds the walls of a storey in a scan (`cloud`, the \
+         point cloud's id) on `level` (the lowest unless given): the faces standing between `lo` and `hi` mm over the level (by \
+         default from 2150, over the doors, to 100 under the ceiling the scan shows, where walls run unbroken over doors and \
+         windows and over the furniture), read `spacing` mm apart (20; 5 to 100), each `min_length` mm long at least (500), \
+         paired into walls by their thickness, and their ends joined. Replies `walls`, each with its `key`, its axis `from` \
+         and `to`, its `length`, `thickness`, `faces` (2, or 1: seen from one side, its thickness taken from the walls it meets \
+         or guessed), the `points` on its faces, `rms` (how far they stray, mm), a `confidence` from 0 to 1 and the `reasons` \
+         it isn't more; `base`, `top` (the ceiling, or a guess when `ceiling` is false), `band` and `directions` (degrees \
+         from east, of the walls' faces' normals). It changes nothing unless `apply` is true (every wall) or a list of keys: \
+         then each becomes a wall from the level to the top, of a type as thick (one of the project's within 3 mm, or a new \
+         `Scan <thickness>`), listed in `made`, all in one step",
+        scan_walls,
+    ),
     edit_files(
         "import_mesh",
         ui_msg!("Import Mesh"),
@@ -11987,6 +12004,106 @@ fn scan_levels(s: &mut Session, p: &Value) -> R {
         found.surfaces.iter().map(|f| json!({"z": round(f.z), "area": round(f.area), "kind": f.kind.name()})).collect();
     let mut out = json!({"cloud": id, "storeys": storeys, "surfaces": surfaces, "points": found.points, "indexed": indexed});
     if apply {
+        out["made"] = json!(made);
+    }
+    Ok(out)
+}
+
+/// The walls a scan shows on a storey (`scan_model::walls`), proposed, or with `apply` built, each of a type as thick.
+fn scan_walls(s: &mut Session, p: &Value) -> R {
+    let c = "scan_walls";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let level = level_param(c, &s.model, p, "level")?;
+    let level_id = s.model.elements.id(level).ok_or_else(|| bad(c, "no such level"))?;
+    let base = s.model.elevation(level);
+    let band = match p.get("band") {
+        v if absent(v) => None,
+        Some(v) => match v.as_array().map(Vec::as_slice) {
+            Some([lo, hi]) => match (lo.as_f64(), hi.as_f64()) {
+                (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && lo >= 0.0 && lo < hi && hi <= 20_000.0 => Some((lo, hi)),
+                _ => return Err(bad(c, format!("`band` is [lo, hi] mm over the level, 0 ≤ lo < hi ≤ 20000, got {v}"))),
+            },
+            _ => return Err(bad(c, format!("`band` is [lo, hi] mm over the level, got {v}"))),
+        },
+        None => None,
+    };
+    let spacing = within(c, p, "spacing", crate::scan_model::WALL_SPACING, 5.0, 100.0)?;
+    let min_length = within(c, p, "min_length", 500.0, 100.0, 100_000.0)?;
+    let apply: Option<Option<Vec<u64>>> = match p.get("apply") {
+        v if absent(v) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(None),
+        Some(Value::Array(keys)) => Some(Some(
+            keys.iter().map(|k| k.as_u64().ok_or_else(|| bad(c, format!("`apply`: {k} is no wall's key")))).collect::<Result<_, _>>()?,
+        )),
+        Some(v) => return Err(bad(c, format!("`apply` is true or a list of walls' keys, got {v}"))),
+        None => None,
+    };
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let found = crate::scan_model::walls(&s.model, &pc, base, band, spacing, min_length, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let round = |v: f64| v.round() + 0.0;
+    let walls: Vec<Value> = found
+        .walls
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            json!({
+                "key": i + 1,
+                "from": [round(w.from[0]), round(w.from[1])],
+                "to": [round(w.to[0]), round(w.to[1])],
+                "length": round((w.to[0] - w.from[0]).hypot(w.to[1] - w.from[1])),
+                "thickness": round(w.thickness),
+                "faces": w.faces,
+                "points": w.points,
+                "rms": (w.rms * 10.0).round() / 10.0,
+                "confidence": (w.confidence * 100.0).round() / 100.0,
+                "reasons": w.reasons,
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "cloud": id,
+        "level": level_id,
+        "base": round(found.base),
+        "top": round(found.top),
+        "ceiling": found.ceiling,
+        "band": [round(found.band.0), round(found.band.1)],
+        "directions": found.directions.iter().map(|d| (d * 100.0).round() / 100.0).collect::<Vec<f64>>(),
+        "points": found.points,
+        "walls": walls,
+    });
+    if let Some(keys) = apply {
+        if let Some(keys) = &keys
+            && let Some(k) = keys.iter().find(|k| **k == 0 || **k as usize > found.walls.len())
+        {
+            return Err(bad(c, format!("`apply`: {k} is no wall's key (1 to {})", found.walls.len())));
+        }
+        let height = (found.top - found.base).max(100.0);
+        let mut made = Vec::new();
+        for (i, w) in found.walls.iter().enumerate() {
+            if keys.as_ref().is_some_and(|k| !k.contains(&(i as u64 + 1))) {
+                continue;
+            }
+            let thickness = (w.thickness / 5.0).round() * 5.0;
+            let name = match s.model.types.wall.iter().find(|(_, t)| t.curtain.is_none() && (t.thickness - thickness).abs() <= 3.0) {
+                Some((name, _)) => name.clone(),
+                None => {
+                    let name = format!("Scan {thickness}");
+                    edit_type(s, &json!({"category": "wall", "name": name, "thickness": thickness}))?;
+                    name
+                }
+            };
+            let r = wall(
+                s,
+                &json!({"points": [[w.from[0], w.from[1]], [w.to[0], w.to[1]]], "type": name, "level": level_id, "height": height}),
+            )?;
+            made.extend(r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+        }
         out["made"] = json!(made);
     }
     Ok(out)

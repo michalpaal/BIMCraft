@@ -244,3 +244,91 @@ fn scan_levels_finds_each_storey_by_its_floor_and_ceiling_and_leaves_the_furnitu
         assert!(s.execute("scan_levels", &bad).is_err(), "{bad}");
     }
 }
+
+/// A wall `scan_walls` proposes: its axis's ends, its thickness and how sure it is.
+#[derive(Debug)]
+struct Proposed {
+    from: [f64; 2],
+    to: [f64; 2],
+    thickness: f64,
+    confidence: f64,
+    faces: u64,
+}
+
+fn proposed(r: &Value) -> Vec<Proposed> {
+    let xy = |v: &Value| [v[0].as_f64().unwrap(), v[1].as_f64().unwrap()];
+    r["walls"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|w| Proposed {
+            from: xy(&w["from"]),
+            to: xy(&w["to"]),
+            thickness: w["thickness"].as_f64().unwrap(),
+            confidence: w["confidence"].as_f64().unwrap(),
+            faces: w["faces"].as_u64().unwrap(),
+        })
+        .collect()
+}
+
+/// The proposed wall whose axis runs from near `a` to near `b` (either way round), within `tol` mm.
+fn wall_along(walls: &[Proposed], a: [f64; 2], b: [f64; 2], tol: f64) -> Option<&Proposed> {
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= tol;
+    walls.iter().find(|w| (near(w.from, a) && near(w.to, b)) || (near(w.from, b) && near(w.to, a)))
+}
+
+#[test]
+fn scan_walls_proposes_each_wall_of_a_storey_with_its_thickness_and_leaves_the_cabinet_out() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "walls", 20.0, true);
+    let ground = s.model.levels()[0].0;
+    let before = s.model.elements.len();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    // The outer walls, 300 thick, their axes 150 outside the rooms, meeting at the corners; the north one seen from inside
+    // only, so less sure, but as thick as the others.
+    for (a, b) in [([-150.0, -150.0], [10150.0, -150.0]), ([-150.0, -150.0], [-150.0, 8150.0]), ([10150.0, -150.0], [10150.0, 8150.0])] {
+        let w = wall_along(&walls, a, b, 60.0).unwrap_or_else(|| panic!("no wall {a:?}–{b:?}: {walls:#?}"));
+        assert!((w.thickness - 300.0).abs() <= 20.0 && w.faces == 2 && w.confidence >= 0.8, "{w:?}");
+    }
+    let north = wall_along(&walls, [-150.0, 8150.0], [10150.0, 8150.0], 60.0).unwrap_or_else(|| panic!("no north wall: {walls:#?}"));
+    assert!((north.thickness - 300.0).abs() <= 20.0 && north.faces == 1 && north.confidence < 0.8, "{north:?}");
+    // The partitions: through the door, 150 thick; and 100 thick, from the west wall to the other.
+    let a = wall_along(&walls, [6000.0, 0.0], [6000.0, 8000.0], 200.0).unwrap_or_else(|| panic!("no partition on x 6000: {walls:#?}"));
+    assert!((a.thickness - 150.0).abs() <= 20.0 && a.faces == 2, "{a:?}");
+    let b = wall_along(&walls, [0.0, 4000.0], [6000.0, 4000.0], 200.0).unwrap_or_else(|| panic!("no partition on y 4000: {walls:#?}"));
+    assert!((b.thickness - 100.0).abs() <= 20.0 && b.faces == 2, "{b:?}");
+    // Nothing else: not the cabinet, which doesn't reach the ceiling.
+    assert_eq!(walls.len(), 6, "{walls:#?}");
+    // It proposes; it built nothing.
+    assert_eq!(s.model.elements.len(), before);
+    // Applied: a wall each, of a type as thick, in one step.
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground, "apply": true}));
+    let made: Vec<u64> = r["made"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(made.len(), 6, "{r}");
+    let thick: Vec<f64> = made
+        .iter()
+        .map(|&w| match s.model.elements.get(w) {
+            Some(crate::model::Element::Wall(wall)) => s.model.thickness(wall),
+            other => panic!("{w} is {other:?}"),
+        })
+        .collect();
+    assert_eq!(thick.iter().filter(|t| (**t - 300.0).abs() <= 20.0).count(), 4, "{thick:?}");
+    run(&mut s, "undo", json!({}));
+    assert_eq!(s.model.elements.len(), before);
+    // Only those asked for, by their keys.
+    let keys: Vec<u64> = r["walls"].as_array().unwrap().iter().take(2).map(|w| w["key"].as_u64().unwrap()).collect();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground, "apply": keys}));
+    assert_eq!(r["made"].as_array().unwrap().len(), 2, "{r}");
+    // What it can't take.
+    for bad in [
+        json!({"cloud": id, "level": id}),
+        json!({"cloud": ground, "level": ground}),
+        json!({"cloud": id, "level": ground, "band": [2000, 1000]}),
+        json!({"cloud": id, "level": ground, "band": [0, 1e9]}),
+        json!({"cloud": id, "level": ground, "min_length": -5}),
+        json!({"cloud": id, "level": ground, "apply": [999_999]}),
+    ] {
+        assert!(s.execute("scan_walls", &bad).is_err(), "{bad}");
+    }
+}

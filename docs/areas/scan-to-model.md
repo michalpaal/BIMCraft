@@ -1,7 +1,8 @@
 # Scan to model
 
 > **Status: being built.** The design below is agreed. Built so far: the building blocks (`cloud/query.rs`, `cloud/fit.rs`),
-> `measure` in 3D and `scan_levels` (`scan_model.rs`). The rest is still the plan, and this page changes as each part lands.
+> `measure` in 3D, `scan_levels` and `scan_walls` (straight walls; `scan_model.rs`). The rest is still the plan, and this page
+> changes as each part lands.
 
 A point cloud of an existing building becomes walls, floors, ceilings, doors and windows. The user reviews each one before it
 counts. This is assisted modelling, not a one-button conversion. No tool, commercial or open, models a real building
@@ -52,6 +53,23 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - Pairs the faces into walls, each with an axis, a thickness, a base and a top, and joins them at corners.
   - Returns a proposal with a confidence and its reasons for each wall: "one face only", "short", "crosses a door gap".
   - Applying makes a wall type for each thickness (rounded, reused if one exists) and the walls.
+  **How `scan_walls` decides** (`scan_model.rs`):
+  - **Where it looks.** Faces are looked for between the doors' heads and the ceiling (2150 mm over the level to 100 under
+    the ceiling `scan_levels` finds). There walls run unbroken over doors and windows, and over most furniture.
+  - **Faces.** Points standing upright on flat faces give the walls' directions (up to four, from a histogram of their
+    normals). Along each direction, the peaks of where the points lie across it are faces.
+  - **Breaks.** A face breaks where its points stop for 300 mm, unless the sill under a window bridges the break, seen
+    300–700 mm over the level.
+  - **Pairs.** Two faces 40–700 mm apart, running together over half the shorter, with nothing scanned between them, are a
+    wall: the longest together first. A face left alone is a wall seen from one side: as thick as the walls it meets,
+    behind its face away from the room.
+  - **What is kept.** A wall stands over the storey's floor; one seen from one side is a metre long at least. Of two
+    overlapping walls, the one seen from both sides, then the one with more points, is kept.
+  - **Ends.** Each end is joined to the axis of the wall it runs into.
+  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 75 walls in
+    11 s, 38 of them seen from both sides. Most exterior walls and partitions are right. Still wrong: a few exterior walls
+    with windows all along them are missing or seen from one side, and a few walls come out too thick where a face of
+    furniture paired with a wall's.
 - **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
 - **`scan_openings {cloud, walls?, apply?}`.**
   - Rasters each wall's face from the points near it and finds gaps.

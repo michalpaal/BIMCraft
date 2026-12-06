@@ -80,6 +80,8 @@ pub struct Storey {
     pub area: f64,
     pub confidence: f64,
     pub reasons: Vec<&'static str>,
+    /// The squares of plan its floor fills ([`CELL`] wide, the scan's own coordinates).
+    pub cells: Vec<(i64, i64)>,
 }
 
 /// What `scan_levels` finds: the storeys, every level surface big enough, and the points it read.
@@ -331,7 +333,9 @@ fn storeys(found: &[Found]) -> Vec<Storey> {
                 confidence *= 0.6;
                 reasons.push("small beside the largest floor");
             }
-            Storey { elevation: f.surface.z, ceiling: ceiling.map(|c| c.surface.z), slab, area: f.surface.area, confidence, reasons }
+            let mut cells: Vec<(i64, i64)> = f.cells.iter().copied().collect();
+            cells.sort_unstable();
+            Storey { elevation: f.surface.z, ceiling: ceiling.map(|c| c.surface.z), slab, area: f.surface.area, confidence, reasons, cells }
         })
         .collect()
 }
@@ -339,4 +343,568 @@ fn storeys(found: &[Found]) -> Vec<Storey> {
 /// The level of `model` at a storey's floor, if one stands there.
 pub fn level_at(model: &Model, elevation: f64) -> Option<crate::ids::Id> {
     model.levels().into_iter().find(|(_, l)| (l.elevation - elevation).abs() <= SAME).map(|(id, _)| id)
+}
+
+/// How far apart the points `scan_walls` reads are by default, mm: fine enough for a wall's thickness.
+pub const WALL_SPACING: f64 = 20.0;
+/// A storey's walls are looked for from over its doors' heads to just under its ceiling, where they run unbroken over doors
+/// and windows and over the furniture, mm over its level and under its ceiling.
+const OVER_DOORS: f64 = 2150.0;
+const UNDER_CEILING: f64 = 100.0;
+/// A storey's height where its ceiling isn't found, mm.
+const HEIGHT: f64 = 2700.0;
+/// Low on a wall, mm over its level: where a window's sill bridges the gap its window leaves higher up.
+const LOW: (f64, f64) = (300.0, 700.0);
+/// A point stands when its normal lies this near level (its upright part under it), on a flat face (curvature under it).
+const STANDS: f32 = 0.25;
+const FACE_FLAT: f32 = 0.03;
+/// Degrees a point's normal may lie off a wall's direction.
+const TURN: f64 = 8.0;
+/// Steps of a histogram of where faces are, mm; points this near a face's line lie on it.
+const FACE_BIN: f64 = 5.0;
+const FACE_BAND: f64 = 20.0;
+/// A face broken for longer than this is two faces, unless its sill bridges the break and the break is no wider than
+/// [`BRIDGE`] (mm).
+const GAP: f64 = 300.0;
+const BRIDGE: f64 = 3000.0;
+/// How thick a wall may be, its two faces this far apart, mm.
+const THICK: (f64, f64) = (40.0, 700.0);
+/// How far a wall's end may be from the wall it meets to be joined to it, beyond half their thicknesses, mm.
+const JOIN: f64 = 400.0;
+/// A wall seen from one side, meeting no wall to take its thickness from.
+const THICKNESS: f64 = 200.0;
+/// A wall's faces a scan sees on one side, behind which nothing was scanned this far, mm.
+const BEHIND: f64 = 600.0;
+
+/// A wall found: its axis from `from` to `to` (mm, the model's plan), its thickness, how many of its faces were scanned, the
+/// points on them, how far they stray from their faces (mm), how sure it is (0 to 1) and why not more.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallFound {
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    pub thickness: f64,
+    pub faces: u8,
+    pub points: usize,
+    pub rms: f64,
+    pub confidence: f64,
+    pub reasons: Vec<&'static str>,
+}
+
+/// What `scan_walls` finds on a storey: its walls, the storey's base and the top of its walls (its ceiling, or a guess), the
+/// band of heights they were looked for in (the model's), their directions (degrees from east) and the points read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Walls {
+    pub walls: Vec<WallFound>,
+    pub base: f64,
+    pub top: f64,
+    pub ceiling: bool,
+    pub band: (f64, f64),
+    pub directions: Vec<f64>,
+    pub points: usize,
+}
+
+/// A point of a wall's face seen from above: where it is in the model's plan and its normal's direction, degrees from 0 to 180.
+#[derive(Clone, Copy)]
+struct Upright {
+    at: [f64; 2],
+    angle: f64,
+}
+
+/// The points of the scan `pc` places between the model's heights `z0` and `z1`, read `spacing` mm apart, that stand upright on
+/// flat faces; and all but those lying level, in the model's plan.
+fn uprights(
+    model: &Model,
+    pc: &PointCloud,
+    z: (f64, f64),
+    spacing: f64,
+    progress: Option<&Progress>,
+) -> Result<(Vec<Upright>, Vec<[f64; 2]>), String> {
+    let cloud = model.clouds.get(&pc.cloud).ok_or_else(|| format!("the project holds no scan {}", pc.cloud))?;
+    let lift = model.elevation(pc.level) + pc.offset;
+    let (lo, hi) = cloud.bounds();
+    let (z0, z1) = ((z.0 - lift).max(lo[2]), (z.1 - lift).min(hi[2]));
+    if z0 >= z1 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let points = fit::thin(&cloud.points_in([lo[0], lo[1], z0], [hi[0], hi[1], z1], spacing, READ_MOST, progress)?, spacing);
+    let normals = fit::normals(&points, spacing * 3.0);
+    let place = model.cloud_place(pc);
+    let turn = pc.angle;
+    let at: Vec<[f64; 2]> = points.iter().map(|p| place(*p)).map(|p| [p[0], p[1]]).collect();
+    // What isn't a floor or a ceiling: what a wall's inside must be clear of.
+    let all: Vec<[f64; 2]> =
+        at.iter().zip(&normals).filter(|(_, n)| n.is_none_or(|n| n.normal[2].abs() < LEVEL)).map(|(p, _)| *p).collect();
+    let up = at
+        .iter()
+        .zip(&normals)
+        .filter_map(|(at, n)| {
+            let n = n.as_ref().filter(|n| n.normal[2].abs() <= STANDS && n.curvature <= FACE_FLAT)?;
+            let angle = (f64::from(n.normal[1]).atan2(f64::from(n.normal[0])).to_degrees() + turn).rem_euclid(180.0);
+            Some(Upright { at: *at, angle })
+        })
+        .collect();
+    Ok((up, all))
+}
+
+/// The directions walls run in, as their faces' normals (degrees, 0 to 180): the peaks of a histogram of `up`'s, each of a
+/// tenth of them at least, four at most, refined to their points' mean.
+fn directions(up: &[Upright]) -> Vec<f64> {
+    let mut count = [0_usize; 180];
+    for u in up {
+        count[(u.angle as usize).min(179)] += 1;
+    }
+    let smooth: Vec<usize> = (0..180).map(|i| (0..5).map(|k| count[(i + 178 + k) % 180]).sum()).collect();
+    let mut taken: Vec<f64> = Vec::new();
+    let mut left = smooth.clone();
+    while taken.len() < 4 {
+        let Some((i, &n)) = left.iter().enumerate().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(&a.0))) else { break };
+        if n == 0 || (n as f64) < up.len() as f64 / 10.0 {
+            break;
+        }
+        // The mean of those near it, on doubled angles (a direction and its opposite are one).
+        let (mut c, mut s) = (0.0, 0.0);
+        for u in up.iter().filter(|u| apart(u.angle, i as f64 + 0.5) <= TURN) {
+            c += (2.0 * u.angle.to_radians()).cos();
+            s += (2.0 * u.angle.to_radians()).sin();
+        }
+        taken.push((s.atan2(c).to_degrees() / 2.0).rem_euclid(180.0));
+        for (k, v) in left.iter_mut().enumerate() {
+            if apart(k as f64 + 0.5, i as f64 + 0.5) <= 15.0 {
+                *v = 0;
+            }
+        }
+    }
+    taken.sort_by(f64::total_cmp);
+    taken
+}
+
+/// How far apart two directions are, degrees, 0 to 90.
+fn apart(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(180.0);
+    d.min(180.0 - d)
+}
+
+/// A wall's face found: its direction (the normal's, degrees), its line's offset along the normal and where it runs along the
+/// line (mm), the points on it and how far they stray.
+#[derive(Clone, Debug)]
+struct Face {
+    angle: f64,
+    offset: f64,
+    from: f64,
+    to: f64,
+    points: usize,
+    rms: f64,
+}
+
+/// The unit normal and the unit direction along a face whose normal lies `angle` degrees from east.
+fn axes(angle: f64) -> ([f64; 2], [f64; 2]) {
+    let (s, c) = angle.to_radians().sin_cos();
+    ([c, s], [-s, c])
+}
+
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// The faces of the direction `angle` among `up`: peaks of where its points lie across it, each split where its points
+/// break off for longer than [`GAP`], unless `low`'s points (the sill under a window) bridge the break.
+fn faces(up: &[Upright], low: &[Upright], angle: f64, spacing: f64, min_length: f64, band: f64) -> Vec<Face> {
+    let (n, d) = axes(angle);
+    let mine: Vec<(f64, f64)> = up.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d))).collect();
+    let sills: Vec<(f64, f64)> = low.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d))).collect();
+    let (Some(lo), Some(hi)) = (mine.iter().map(|p| p.0).reduce(f64::min), mine.iter().map(|p| p.0).reduce(f64::max)) else {
+        return Vec::new();
+    };
+    let bins = (((hi - lo) / FACE_BIN) as usize + 1).min(10_000_000);
+    let mut count = vec![0_u32; bins];
+    for p in &mine {
+        if let Some(c) = count.get_mut(((p.0 - lo) / FACE_BIN) as usize) {
+            *c += 1;
+        }
+    }
+    let smooth: Vec<u32> = (0..bins).map(|i| count[i.saturating_sub(1)..(i + 2).min(bins)].iter().sum()).collect();
+    // A face as short as allowed, as tall as the band, a fifth of it scanned.
+    let least = ((min_length / spacing) * (band / spacing).max(1.0) * 0.2).max(10.0) as u32;
+    let reach = (2.0 * FACE_BAND / FACE_BIN) as usize;
+    let mut out = Vec::new();
+    for i in 0..bins {
+        let first = i.saturating_sub(reach);
+        let near = &smooth[first..(i + reach + 1).min(bins)];
+        if smooth[i] < least || !near.iter().enumerate().all(|(k, &v)| v < smooth[i] || (v == smooth[i] && first + k >= i)) {
+            continue;
+        }
+        let at = lo + (i as f64 + 0.5) * FACE_BIN;
+        let mut on: Vec<f64> = mine.iter().filter(|p| (p.0 - at).abs() <= FACE_BAND).map(|p| p.0).collect();
+        let Some(offset) = median(&mut on) else { continue };
+        let mut along: Vec<f64> = mine.iter().filter(|p| (p.0 - offset).abs() <= FACE_BAND).map(|p| p.1).collect();
+        along.sort_by(f64::total_cmp);
+        let mut sill: Vec<f64> = sills.iter().filter(|p| (p.0 - offset).abs() <= FACE_BAND).map(|p| p.1).collect();
+        sill.sort_by(f64::total_cmp);
+        for (from, to) in runs(&along, &sill) {
+            let on: Vec<f64> = mine.iter().filter(|p| (p.0 - offset).abs() <= FACE_BAND && p.1 >= from && p.1 <= to).map(|p| p.0).collect();
+            let length = to - from;
+            // Long enough, and scanned over a fifth of its length at least.
+            if length < min_length || (on.len() as f64) < length / spacing * 0.2 {
+                continue;
+            }
+            let rms = (on.iter().map(|o| (o - offset).powi(2)).sum::<f64>() / on.len().max(1) as f64).sqrt();
+            out.push(Face { angle, offset, from, to, points: on.len(), rms });
+        }
+    }
+    out
+}
+
+/// Where the sorted positions `along` run unbroken, a break longer than [`GAP`] ending a run unless it's no longer than
+/// [`BRIDGE`] and `sill`'s positions (sorted) fill it with no break longer than [`GAP`].
+fn runs(along: &[f64], sill: &[f64]) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let Some(&first) = along.first() else { return out };
+    let (mut from, mut to) = (first, first);
+    for &t in &along[1..] {
+        if t - to > GAP && !bridged(to, t, sill) {
+            out.push((from, to));
+            from = t;
+        }
+        to = t;
+    }
+    out.push((from, to));
+    out
+}
+
+fn bridged(a: f64, b: f64, sill: &[f64]) -> bool {
+    if b - a > BRIDGE {
+        return false;
+    }
+    let mut last = a;
+    for &t in sill.iter().filter(|t| **t > a && **t < b) {
+        if t - last > GAP {
+            return false;
+        }
+        last = t;
+    }
+    b - last <= GAP
+}
+
+/// A wall being made of its faces: its normal's direction, its axis's offset, where it runs, its thickness, which way its
+/// one face looks into the room (one face only), and its faces.
+#[derive(Clone, Debug)]
+struct Making {
+    angle: f64,
+    offset: f64,
+    from: f64,
+    to: f64,
+    thickness: Option<f64>,
+    room: f64,
+    faces: Vec<Face>,
+}
+
+/// Pairs the faces of one direction into walls: two facing each other a wall's thickness apart, over half the shorter's
+/// length, with nothing scanned between them; those running together longest first. Those left are walls seen from one side.
+fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
+    let mut pairs: Vec<(f64, f64, usize, usize)> = Vec::new();
+    for i in 0..faces.len() {
+        for j in i + 1..faces.len() {
+            let (a, b) = (&faces[i], &faces[j]);
+            let gap = (a.offset - b.offset).abs();
+            let overlap = a.to.min(b.to) - a.from.max(b.from);
+            let shorter = (a.to - a.from).min(b.to - b.from);
+            if (THICK.0..=THICK.1).contains(&gap) && overlap >= shorter / 2.0 && empty(a, b, all) {
+                pairs.push((overlap, gap, i, j));
+            }
+        }
+    }
+    // The longest together first: a wall's two faces run its whole length, a cupboard's front only its own.
+    pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3)));
+    let mut used = vec![false; faces.len()];
+    let mut out = Vec::new();
+    for (_, gap, i, j) in pairs {
+        if used[i] || used[j] {
+            continue;
+        }
+        used[i] = true;
+        used[j] = true;
+        let (a, b) = (&faces[i], &faces[j]);
+        out.push(Making {
+            angle: a.angle,
+            offset: (a.offset + b.offset) / 2.0,
+            from: a.from.min(b.from),
+            to: a.to.max(b.to),
+            thickness: Some(gap),
+            room: 0.0,
+            faces: vec![a.clone(), b.clone()],
+        });
+    }
+    for (i, f) in faces.iter().enumerate().filter(|(i, _)| !used[*i]) {
+        let _ = i;
+        out.push(Making {
+            angle: f.angle,
+            offset: f.offset,
+            from: f.from,
+            to: f.to,
+            thickness: None,
+            room: room_side(f, all),
+            faces: vec![f.clone()],
+        });
+    }
+    out
+}
+
+/// Whether nothing was scanned between the faces `a` and `b`, where they overlap: a wall's inside.
+fn empty(a: &Face, b: &Face, all: &[[f64; 2]]) -> bool {
+    let (n, d) = axes(a.angle);
+    let (lo, hi) = (a.offset.min(b.offset) + FACE_BAND, a.offset.max(b.offset) - FACE_BAND);
+    let (from, to) = (a.from.max(b.from), a.to.min(b.to));
+    let inside = all.iter().filter(|p| (lo..=hi).contains(&dot(**p, n)) && (from..=to).contains(&dot(**p, d))).count();
+    inside as f64 <= 0.05 * a.points.min(b.points) as f64
+}
+
+/// Which side of the face `f` the room is, +1 along its normal or -1: the side more was scanned on, near it.
+fn room_side(f: &Face, all: &[[f64; 2]]) -> f64 {
+    let (n, d) = axes(f.angle);
+    let (mut plus, mut minus) = (0_usize, 0_usize);
+    for p in all {
+        let (o, t) = (dot(*p, n) - f.offset, dot(*p, d));
+        if t < f.from || t > f.to {
+            continue;
+        }
+        if o > FACE_BAND && o < BEHIND {
+            plus += 1;
+        } else if o < -FACE_BAND && o > -BEHIND {
+            minus += 1;
+        }
+    }
+    if plus >= minus { 1.0 } else { -1.0 }
+}
+
+/// Where the axes of `a` and `b` cross, as how far along each: none for walls near parallel.
+fn crossing(a: &Making, b: &Making) -> Option<(f64, f64)> {
+    let ((na, da), (nb, db)) = (axes(a.angle), axes(b.angle));
+    // A point p = na*oa + da*t meets b's line where p·nb = ob.
+    let k = dot(da, nb);
+    if k.abs() < 0.5 {
+        return None;
+    }
+    let t = (b.offset - a.offset * dot(na, nb)) / k;
+    let p = [na[0] * a.offset + da[0] * t, na[1] * a.offset + da[1] * t];
+    Some((t, dot(p, db)))
+}
+
+/// The thickness of a wall seen from one side: that of the walls of two faces meeting its ends, the median; or a guess.
+fn guess_thickness(w: &Making, all: &[Making]) -> (f64, bool) {
+    let mut met: Vec<f64> = all
+        .iter()
+        .filter_map(|o| {
+            let t = o.thickness?;
+            let (along, on_other) = crossing(w, o)?;
+            let near_end = (along - w.from).abs().min((along - w.to).abs()) <= t + JOIN;
+            let on = on_other >= o.from - JOIN && on_other <= o.to + JOIN;
+            (near_end && on).then_some(t)
+        })
+        .collect();
+    match median(&mut met) {
+        Some(t) => (t, true),
+        None => (THICKNESS, false),
+    }
+}
+
+/// Which of `walls` stay: those `fits` takes, and of two whose bodies overlap (or lie within 30 mm of each other) along half the
+/// shorter's length, the one seen from both sides, then the one with more points on its faces. Walls don't pass through
+/// each other.
+fn kept(walls: &[Making], fits: impl Fn(&Making) -> bool) -> Vec<bool> {
+    let mut keep: Vec<bool> = walls.iter().map(&fits).collect();
+    let points = |w: &Making| w.faces.iter().map(|f| f.points).sum::<usize>();
+    let mut order: Vec<usize> = (0..walls.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&walls[a], &walls[b]);
+        y.faces.len().cmp(&x.faces.len()).then(points(y).cmp(&points(x))).then(a.cmp(&b))
+    });
+    for (k, &i) in order.iter().enumerate() {
+        if !keep[i] {
+            continue;
+        }
+        for &j in &order[k + 1..] {
+            let (a, b) = (&walls[i], &walls[j]);
+            if !keep[j] || apart(a.angle, b.angle) > 3.0 {
+                continue;
+            }
+            let (ta, tb) = (a.thickness.unwrap_or(THICKNESS), b.thickness.unwrap_or(THICKNESS));
+            // The same direction, or the opposite: offsets along the same normal either way.
+            let same = (a.angle - b.angle).abs() < 90.0 || (a.angle - b.angle).abs() > 270.0;
+            let ob = if same { b.offset } else { -b.offset };
+            let (fb, tob) = if same { (b.from, b.to) } else { (-b.to, -b.from) };
+            let gap = (a.offset - ob).abs() - ta / 2.0 - tb / 2.0;
+            let overlap = a.to.min(tob) - a.from.max(fb);
+            if gap < 30.0 && overlap >= (b.to - b.from).min(a.to - a.from) / 2.0 {
+                keep[j] = false;
+            }
+        }
+    }
+    keep
+}
+
+/// Each end of each wall moved to where its axis meets the axis of a wall it runs into, within half their thicknesses and
+/// [`JOIN`]: corners and junctions closed.
+fn join(walls: &mut [Making]) {
+    for i in 0..walls.len() {
+        for end in [false, true] {
+            let here = if end { walls[i].to } else { walls[i].from };
+            let mut best: Option<(f64, f64)> = None;
+            for j in 0..walls.len() {
+                if i == j {
+                    continue;
+                }
+                let (a, b) = (&walls[i], &walls[j]);
+                let Some((along, on_other)) = crossing(a, b) else { continue };
+                let (ta, tb) = (a.thickness.unwrap_or(THICKNESS), b.thickness.unwrap_or(THICKNESS));
+                let reach_a = tb / 2.0 + JOIN;
+                let reach_b = ta / 2.0 + JOIN;
+                if (along - here).abs() <= reach_a
+                    && on_other >= b.from - reach_b
+                    && on_other <= b.to + reach_b
+                    && best.is_none_or(|(d, _)| (along - here).abs() < d)
+                {
+                    best = Some(((along - here).abs(), along));
+                }
+            }
+            if let Some((_, along)) = best {
+                if end {
+                    walls[i].to = along;
+                } else {
+                    walls[i].from = along;
+                }
+            }
+        }
+    }
+}
+
+/// The walls of the storey on the level at `base` (the model's height) in the scan `pc` places: the faces standing in `band`
+/// (mm over the level; by default from over the doors to under the ceiling the scan shows), read `spacing` mm apart, paired
+/// into walls `min_length` long at least, their ends joined.
+pub fn walls(
+    model: &Model,
+    pc: &PointCloud,
+    base: f64,
+    band: Option<(f64, f64)>,
+    spacing: f64,
+    min_length: f64,
+    progress: Option<&Progress>,
+) -> Result<Walls, String> {
+    // The storey's ceiling, from a coarse look at the scan.
+    let storeys = levels(model, pc, SPACING, 10.0, progress)?.storeys;
+    let storey = storeys.iter().find(|s| (s.elevation - base).abs() <= 300.0);
+    let ceiling = storey.and_then(|s| s.ceiling);
+    // Where its floor is, a cell further round: a wall stands on its edge at most.
+    let floor: Option<HashSet<(i64, i64)>> =
+        storey.map(|s| s.cells.iter().flat_map(|&(x, y)| (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)))).collect());
+    let unplace = {
+        let (sin, cos) = pc.angle.to_radians().sin_cos();
+        let at = pc.at;
+        move |p: [f64; 2]| {
+            let (x, y) = (p[0] - at.0, p[1] - at.1);
+            [x * cos + y * sin, -x * sin + y * cos]
+        }
+    };
+    let top = ceiling.unwrap_or(base + HEIGHT);
+    let band = band.unwrap_or_else(|| {
+        let hi = top - base - UNDER_CEILING;
+        let lo = if hi - OVER_DOORS >= 150.0 { OVER_DOORS } else { (hi - 300.0).max(0.0) };
+        (lo, hi)
+    });
+    if let Some(p) = progress {
+        p.stage("Finding wall faces", 0);
+    }
+    let (up, all) = uprights(model, pc, (base + band.0, base + band.1), spacing, progress)?;
+    let low_band = (LOW.0, LOW.1.min(band.0));
+    let (low, _) = if low_band.0 < low_band.1 {
+        uprights(model, pc, (base + low_band.0, base + low_band.1), spacing, progress)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    if let Some(p) = progress {
+        p.check()?;
+    }
+    let dirs = directions(&up);
+    let mut making: Vec<Making> = Vec::new();
+    for &angle in &dirs {
+        let found = faces(&up, &low, angle, spacing, min_length, band.1 - band.0);
+        making.extend(pair(&found, &all));
+    }
+    // A wall seen from one side takes the thickness of those it meets, its axis behind its face, away from the room.
+    let guessed: Vec<(f64, bool)> =
+        making.iter().map(|w| if w.thickness.is_some() { (0.0, true) } else { guess_thickness(w, &making) }).collect();
+    let mut sure_thickness = Vec::with_capacity(making.len());
+    for (w, (t, met)) in making.iter_mut().zip(guessed) {
+        if w.thickness.is_none() {
+            w.offset -= w.room * t / 2.0;
+            w.thickness = Some(t);
+            sure_thickness.push(met);
+        } else {
+            sure_thickness.push(true);
+        }
+    }
+    join(&mut making);
+    let keep = kept(&making, |w| {
+        // Over its storey's floor, half of it at least; seen from one side, a metre long at least.
+        let (n, d) = axes(w.angle);
+        let length = w.to - w.from;
+        let on_floor = floor.as_ref().is_none_or(|cells| {
+            let steps = (length / 250.0).ceil().max(1.0) as usize;
+            let inside = (0..=steps)
+                .filter(|k| {
+                    let t = w.from + length * *k as f64 / steps as f64;
+                    let p = unplace([n[0] * w.offset + d[0] * t, n[1] * w.offset + d[1] * t]);
+                    cells.contains(&((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64))
+                })
+                .count();
+            inside * 2 > steps
+        });
+        length >= min_length && on_floor && (w.faces.len() > 1 || length >= 1000.0)
+    });
+    let mut out: Vec<WallFound> = Vec::new();
+    for ((w, met), keep) in making.iter().zip(sure_thickness).zip(keep) {
+        let length = w.to - w.from;
+        if !keep {
+            continue;
+        }
+        let (n, d) = axes(w.angle);
+        let at = |t: f64| [n[0] * w.offset + d[0] * t, n[1] * w.offset + d[1] * t];
+        let points = w.faces.iter().map(|f| f.points).sum();
+        let rms = w.faces.iter().map(|f| f.rms).fold(0.0, f64::max);
+        let (mut confidence, mut reasons) = (1.0, Vec::new());
+        if w.faces.len() < 2 {
+            confidence *= 0.6;
+            reasons.push(if met {
+                "seen from one side: as thick as the walls it meets"
+            } else {
+                "seen from one side: its thickness is a guess"
+            });
+        }
+        if length < 1000.0 {
+            confidence *= 0.7;
+            reasons.push("short");
+        }
+        if rms > 6.0 {
+            confidence *= 0.8;
+            reasons.push("its face is uneven");
+        }
+        out.push(WallFound {
+            from: at(w.from),
+            to: at(w.to),
+            thickness: w.thickness.unwrap_or(THICKNESS),
+            faces: w.faces.len() as u8,
+            points,
+            rms,
+            confidence,
+            reasons,
+        });
+    }
+    Ok(Walls {
+        walls: out,
+        base,
+        top,
+        ceiling: ceiling.is_some(),
+        band: (base + band.0, base + band.1),
+        directions: dirs,
+        points: all.len(),
+    })
 }
