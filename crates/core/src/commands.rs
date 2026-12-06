@@ -4106,7 +4106,9 @@ pub static ALL: &[Command] = &[
         label: ui_msg!("Measure"),
         aliases: &["ME"],
         params: "{from: [x, y], to: [x, y]} what a ruler laid between two points reads (mm): its `length`, its parts `dx` and `dy`, \
-                 and its `angle` in degrees from east, counter-clockwise; it changes nothing",
+                 and its `angle` in degrees from east, counter-clockwise; with both points [x, y, z] (in space: a scan's points), \
+                 `length` is the straight one between them, `plan` its length seen from above, `dz` the rise and `slope` its degrees \
+                 up from the level; it changes nothing",
         run: measure,
         undoable: false,
         menu: None,
@@ -9176,9 +9178,29 @@ pub(crate) fn delete_elements(s: &mut Session, ids: &[Id]) -> Result<Value, Stri
 
 fn measure(_: &mut Session, p: &Value) -> R {
     let c = "measure";
-    let r = snap::ruler(point_req(c, p, "from")?, point_req(c, p, "to")?);
+    // A point of the plan, or one in space (a scan's point snapped in a 3D view): its height, if it has one.
+    let end = |key: &str| -> Result<(P2, Option<f64>), String> {
+        match p.get(key).and_then(Value::as_array).map(Vec::len) {
+            Some(3) => point3_req(c, p, key).map(|[x, y, z]| (P2(x, y), Some(z))),
+            _ => point_req(c, p, key).map(|at| (at, None)),
+        }
+    };
+    let ((from, z0), (to_, z1)) = (end("from")?, end("to")?);
+    let r = snap::ruler(from, to_);
     let to = |x: f64, k: f64| (x * k).round() / k + 0.0;
-    Ok(json!({"length": to(r.length, 100.0), "dx": to(r.dx, 100.0), "dy": to(r.dy, 100.0), "angle": to(r.angle, 1e4)}))
+    let mut out = json!({"length": to(r.length, 100.0), "dx": to(r.dx, 100.0), "dy": to(r.dy, 100.0), "angle": to(r.angle, 1e4)});
+    match (z0, z1) {
+        (None, None) => {}
+        (Some(z0), Some(z1)) => {
+            let dz = z1 - z0;
+            out["plan"] = json!(to(r.length, 100.0));
+            out["dz"] = json!(to(dz, 100.0));
+            out["length"] = json!(to(r.length.hypot(dz), 100.0));
+            out["slope"] = json!(to(dz.atan2(r.length).to_degrees(), 1e4));
+        }
+        _ => return Err(bad(c, "`from` and `to` are both [x, y] or both [x, y, z]")),
+    }
+    Ok(out)
 }
 
 /// A number of `key` within `lo..=hi`, or `default` when absent.

@@ -1,0 +1,182 @@
+//! Scan to Model through the commands, on a synthetic flat scanned as a laser scanner would: two storeys, walls of three
+//! thicknesses (one of them seen from inside only), a door, a window, a table and a cabinet, and a millimetre or two of noise.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use crate::cloud::index::{TUNED, Tuning};
+use crate::engine::Session;
+use crate::progress::Progress;
+
+fn run(s: &mut Session, id: &str, p: Value) -> Value {
+    s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+/// A rectangle of surface: from `o`, along `u` and `v` (mm), with holes where nothing was scanned (from `o` along `u` and `v`,
+/// mm: `[u0, u1, v0, v1]`).
+pub(crate) struct Face {
+    o: [f64; 3],
+    u: [f64; 3],
+    v: [f64; 3],
+    holes: Vec<[f64; 4]>,
+}
+
+fn face(o: [f64; 3], u: [f64; 3], v: [f64; 3]) -> Face {
+    Face { o, u, v, holes: Vec::new() }
+}
+
+/// A wall's face standing from `(x0, y0)` to `(x1, y1)`, `z0` to `z1` high.
+fn wall(x0: f64, y0: f64, x1: f64, y1: f64, z0: f64, z1: f64) -> Face {
+    face([x0, y0, z0], [x1 - x0, y1 - y0, 0.0], [0.0, 0.0, z1 - z0])
+}
+
+/// A level surface from `(x0, y0)` to `(x1, y1)` at `z`.
+fn level(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Face {
+    face([x0, y0, z], [x1 - x0, 0.0, 0.0], [0.0, y1 - y0, 0.0])
+}
+
+/// The flat's surfaces, mm. The ground floor's finished floor is at 0 and its ceiling at 2700, under a slab 300 thick; the
+/// upper floor's is at 3000 and its ceiling at 5700. The outer walls are 300 thick, their inner faces on x 0 and 10000 and y
+/// 0 and 8000; the north wall was scanned from inside only. On the ground floor a partition 150 thick runs north–south on
+/// x 6000 with a door 900 wide and 2100 high from y 1000, and one 100 thick runs east–west on y 4000 from the west wall to it.
+/// The south wall has a window from x 2000 to 3500, 900 to 2200 high. A table top 750 high, and a cabinet 1800 high against
+/// the north wall.
+pub(crate) fn flat() -> Vec<Face> {
+    let mut f = Vec::new();
+    for (z0, z1) in [(0.0, 2700.0), (3000.0, 5700.0)] {
+        f.push(level(0.0, 0.0, 10000.0, 8000.0, z0));
+        f.push(level(0.0, 0.0, 10000.0, 8000.0, z1));
+        let mut south = wall(0.0, 0.0, 10000.0, 0.0, z0, z1);
+        if z0 == 0.0 {
+            south.holes.push([2000.0, 3500.0, 900.0, 2200.0]);
+        }
+        f.push(south);
+        f.push(wall(10000.0, 0.0, 10000.0, 8000.0, z0, z1));
+        f.push(wall(0.0, 8000.0, 10000.0, 8000.0, z0, z1));
+        f.push(wall(0.0, 0.0, 0.0, 8000.0, z0, z1));
+    }
+    // The outside, but for the north side.
+    let mut south = wall(-300.0, -300.0, 10300.0, -300.0, 0.0, 5700.0);
+    south.holes.push([2300.0, 3800.0, 900.0, 2200.0]);
+    f.push(south);
+    f.push(wall(-300.0, -300.0, -300.0, 8300.0, 0.0, 5700.0));
+    f.push(wall(10300.0, -300.0, 10300.0, 8300.0, 0.0, 5700.0));
+    // The partitions: the door's hole in both faces.
+    for x in [5925.0, 6075.0] {
+        let mut p = wall(x, 0.0, x, 8000.0, 0.0, 2700.0);
+        p.holes.push([1000.0, 1900.0, 0.0, 2100.0]);
+        f.push(p);
+    }
+    for y in [3950.0, 4050.0] {
+        f.push(wall(0.0, y, 5925.0, y, 0.0, 2700.0));
+    }
+    // The table and the cabinet.
+    f.push(level(7000.0, 5000.0, 8200.0, 5800.0, 750.0));
+    f.push(wall(8500.0, 7400.0, 9100.0, 7400.0, 0.0, 1800.0));
+    f.push(wall(8500.0, 7400.0, 8500.0, 8000.0, 0.0, 1800.0));
+    f.push(wall(9100.0, 7400.0, 9100.0, 8000.0, 0.0, 1800.0));
+    f.push(level(8500.0, 7400.0, 9100.0, 8000.0, 1800.0));
+    f
+}
+
+/// Up to `amp` mm of noise for the `i`th number, the same every time.
+fn noise(i: u64, amp: f64) -> f64 {
+    let h = i.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    ((h >> 11) as f64 / (1_u64 << 53) as f64 - 0.5) * 2.0 * amp
+}
+
+/// The faces' points `step` mm apart, mm, each off its place by up to 1.5 mm.
+pub(crate) fn points(faces: &[Face], step: f64) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    let mut n = 0_u64;
+    for f in faces {
+        let (lu, lv) = (f.u.iter().map(|v| v * v).sum::<f64>().sqrt(), f.v.iter().map(|v| v * v).sum::<f64>().sqrt());
+        let (nu, nv) = ((lu / step).floor() as usize, (lv / step).floor() as usize);
+        for i in 0..=nu {
+            for j in 0..=nv {
+                let (a, b) = (i as f64 * step, j as f64 * step);
+                if f.holes.iter().any(|h| a > h[0] && a < h[1] && b > h[2] && b < h[3]) {
+                    continue;
+                }
+                let p: [f64; 3] = std::array::from_fn(|k| f.o[k] + f.u[k] * a / lu + f.v[k] * b / lv);
+                n += 3;
+                out.push([p[0] + noise(n, 1.5), p[1] + noise(n + 1, 1.5), p[2] + noise(n + 2, 1.5)]);
+            }
+        }
+    }
+    out
+}
+
+/// A folder of this test's own.
+fn folder(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bimcraft-scan-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `points` (mm) written as an XYZ file in metres, `name` in the test's folder.
+fn xyz(test: &str, name: &str, points: &[[f64; 3]]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(points.len() * 30);
+    for p in points {
+        let _ = writeln!(text, "{:.4} {:.4} {:.4}", p[0] / 1000.0, p[1] / 1000.0, p[2] / 1000.0);
+    }
+    let path = folder(test).join(name);
+    std::fs::write(&path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// The flat scanned `step` mm apart, brought in where its file's coordinates put it, with an index or without: its element's
+/// id, and every point of it, mm.
+fn scanned(s: &mut Session, test: &str, step: f64, index: bool) -> (u64, Vec<[f64; 3]>) {
+    let pts = points(&flat(), step);
+    let path = xyz(test, "flat.xyz", &pts);
+    // A small sample, so the index has levels below it as a real scan's has.
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let r = run(s, "point_cloud", json!({"path": path, "origin": "file", "index": index}));
+    (r["id"].as_u64().unwrap(), pts)
+}
+
+/// The scan an element places.
+fn cloud_of(s: &Session, id: u64) -> &crate::cloud::Cloud {
+    let Some(crate::model::Element::PointCloud(pc)) = s.model.elements.get(id) else { panic!("{id} is no point cloud") };
+    &s.model.clouds[&pc.cloud]
+}
+
+#[test]
+fn a_scan_gives_its_points_in_a_box_as_finely_as_asked_from_its_index_too() {
+    let mut s = Session::new();
+    let (id, pts) = scanned(&mut s, "box", 50.0, true);
+    let cloud = cloud_of(&s, id).clone();
+    assert!(cloud.indexed().is_some() && cloud.len() < pts.len(), "the index holds most of it");
+    let o = cloud.origin();
+    let all = cloud.points_in([-1e7; 3], [1e7; 3], 0.0, usize::MAX, None).unwrap();
+    assert_eq!(all.len(), pts.len(), "every point, the project's and the index's");
+    // The partition on x 6000, ground floor: exactly the points in it, from the scan's middle.
+    let (lo, hi) = ([5910.0, 2025.0, 25.0], [6090.0, 6025.0, 2675.0]);
+    let want = pts.iter().filter(|p| (0..3).all(|k| (lo[k]..=hi[k]).contains(&p[k]))).count();
+    let rel = |v: [f64; 3]| std::array::from_fn(|k| v[k] - o[k]);
+    let got = cloud.points_in(rel(lo), rel(hi), 0.0, usize::MAX, None).unwrap();
+    assert_eq!(got.len(), want);
+    assert!(got.iter().all(|p| (0..3).all(|k| (rel(lo)[k]..=rel(hi)[k]).contains(&f64::from(p[k])))));
+    // Coarser where asked: fewer, but still the wall; the same every time; no more than asked for.
+    let coarse = cloud.points_in(rel(lo), rel(hi), 400.0, usize::MAX, None).unwrap();
+    assert!(!coarse.is_empty() && coarse.len() < got.len() / 2, "{} of {}", coarse.len(), got.len());
+    assert_eq!(cloud.points_in(rel(lo), rel(hi), 400.0, usize::MAX, None).unwrap(), coarse);
+    assert!(cloud.points_in(rel(lo), rel(hi), 0.0, 1000, None).unwrap().len() <= 1000);
+    // A box that isn't one, or a spacing that isn't.
+    assert!(cloud.points_in([f64::NAN; 3], [0.0; 3], 0.0, 10, None).is_err());
+    assert!(cloud.points_in([1.0; 3], [0.0; 3], 0.0, 10, None).is_err());
+    assert!(cloud.points_in([0.0; 3], [1.0; 3], -1.0, 10, None).is_err());
+    // Cancel stops it.
+    let p = Progress::new();
+    p.cancel();
+    assert!(cloud.points_in([-1e7; 3], [1e7; 3], 0.0, usize::MAX, Some(&p)).is_err_and(|e| e.contains("cancel")));
+    // Without an index, the points the project holds.
+    let mut plain = Session::new();
+    let (id, _) = scanned(&mut plain, "box-plain", 50.0, false);
+    let got = cloud_of(&plain, id).points_in(rel(lo), rel(hi), 0.0, usize::MAX, None).unwrap();
+    assert_eq!(got.len(), want);
+}

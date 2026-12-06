@@ -16,10 +16,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "laz")]
 pub mod copc;
 mod e57;
+pub mod fit;
 pub mod index;
 #[cfg(feature = "laz")]
 mod laz;
 pub mod lod;
+mod query;
 pub mod source;
 
 /// Points a cloud may keep: a file with more is thinned down to it.

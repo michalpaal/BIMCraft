@@ -1,0 +1,161 @@
+# Scan to model
+
+> **Status: being built.** The design below is agreed. Built so far: the building blocks (`cloud/query.rs`, `cloud/fit.rs`)
+> and `measure` in 3D. The rest is still the plan, and this page changes as each part lands.
+
+A point cloud of an existing building becomes walls, floors, ceilings, doors and windows. The user reviews each one before it
+counts. This is assisted modelling, not a one-button conversion. No tool, commercial or open, models a real building
+unattended; the aim is to do the tedious 80% and make the remaining 20% quick to check and fix.
+
+## What is realistic
+
+| Recognised | How well | Notes |
+|---|---|---|
+| Storeys: floor and ceiling heights | Reliably | Peaks in a histogram of the heights of horizontal points |
+| Straight vertical walls | Well on a clean interior scan | Lines in a horizontal slice above the furniture |
+| Wall thickness | Where both faces were scanned | Paired parallel faces; one face only gives a typical type, flagged |
+| Floors and ceilings | Well | From the walls (`floor` with no boundary) and the storey heights |
+| Doors | Fairly | Gaps in a wall's face that reach the floor |
+| Windows | Partly | Glass returns no points, and sills, curtains and radiators confuse the edges |
+| Curved walls | Later | Arcs fitted to the slice, after straight walls work |
+| Columns | Later | Small closed outlines in the slice |
+| Beams, stairs, MEP, ornament | Not planned | Left to manual modelling over the cloud |
+
+The recognition is **classical geometry, written in `bimcraft-core`**: voxel thinning, normals by PCA, RANSAC and region
+growing for planes and lines, rasters of slices and faces. These are public, long-known methods.
+
+- **No C++ libraries.** PCL, Open3D, CloudCompare and PDAL would break the pure-Rust core, and CloudCompare is GPL.
+- **No machine-learned segmentation for now.**
+  - There is no mature Rust runtime with models for point clouds.
+  - The usual training sets (S3DIS, ScanNet) are licensed for non-commercial use.
+  - Results would differ between runs and be hard to test.
+
+## The engine: commands
+
+Everything is a command, so the desktop, scripts, MCP agents and the assistant all drive the same steps. Each command
+**proposes** by default: it returns JSON and changes nothing. `apply: true` builds what it proposed, as one undo step.
+
+- **`scan_levels {cloud, apply?}`.** Finds storeys, each with a floor elevation, a ceiling height and a confidence. Applying creates or moves `level`s.
+- **`scan_walls {cloud, level, band?, min_length?, directions?, apply?}`.**
+  - Slices the band above the level (by default 0.8–1.6 m, over most furniture) and finds wall faces.
+  - Pairs the faces into walls, each with an axis, a thickness, a base and a top, and joins them at corners.
+  - Returns a proposal with a confidence and its reasons for each wall: "one face only", "short", "crosses a door gap".
+  - Applying makes a wall type for each thickness (rounded, reused if one exists) and the walls.
+- **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
+- **`scan_openings {cloud, walls?, apply?}`.**
+  - Rasters each wall's face from the points near it and finds gaps.
+  - A gap that reaches the floor becomes a door; one with a sill becomes a window.
+  - Each gets the nearest existing door or window type by width and height.
+- **`scan_deviation {cloud, level?}`.**
+  - For each point, the distance to the nearest model face.
+  - Gives a summary (how much lies within 10, 20 and 50 mm) and a colour mode for views.
+  - It's the check after either kind of modelling: by these commands or by hand.
+
+A proposal's items carry **stable keys**, so an agent or the review panel can say "apply walls 3, 7 and 12" (`apply: [3, 7,
+12]`). Each item also carries the evidence it came from (a point count and the fitting error in mm), so the reasons can be
+shown.
+
+### Building blocks (first PR)
+
+- `Cloud::points_in(box, spacing, most)`: points inside a box at a chosen density, read from the index or COPC through
+  `lod::select` (`cloud/lod.rs`). It follows `Cloud::nearest_of_all` and honours the point cap and `Progress`.
+- `cloud/fit.rs`: voxel thinning, a 3D grid for neighbours, normals, `fit_plane` (PCA, as `adaptive/geometry.rs`
+  `profile_normal`), RANSAC for planes and 2D lines, and region growing.
+- `measure` with `z` for 3D distances between snapped scan points.
+
+The long commands run on a session of their own with progress and Cancel, as `rebuild_index_ahead` does
+(`engine.rs`). The window takes their result back as one step.
+
+## Where proposals live: a design option
+
+`apply` can put what it builds into a **design option set** called "Scan to model". Each run adds an option (`option` command,
+`phasing.rs`) instead of going straight into the main model, so proposed walls are real elements:
+
+- Every existing tool edits them: move, drag an end, change type, split, join.
+- The main model stays untouched until accepted. Accepting an option keeps it, and throwing it away removes it in one step.
+- Views show them through the option's visibility, and nothing new is needed to draw them.
+
+Accepting one element at a time moves it out of the option into the main model.
+
+## The desktop: Scan to Model
+
+A panel opened from the point cloud's context menu and from the Insert tab, with four steps in order: **Storeys → Walls →
+Floors and ceilings → Openings**. Openings need the walls accepted first.
+
+```
+┌───────────────────────────────────────────────┬──────────────────────────────┐
+│ Plan at the level, the cloud's slice under it │ Scan to Model  · Ground floor│
+│                                               │ ① Storeys ✓  ② Walls  ③ ④    │
+│  ███ accepted (model's own lines)             │ Band 800–1600  Min 300 mm    │
+│  ━━━ proposed, coloured by confidence:        │ [ Find walls ]  ▓▓▓▓░ 62%    │
+│      green ≥ 0.8, amber 0.5–0.8, red < 0.5    │──────────────────────────────│
+│  ┄┄┄ rejected (faint, can be restored)        │ ● W12 200 mm  0.41  one face │
+│                                               │ ● W07 300 mm  0.55  short    │
+│  selected item: its points highlighted,       │ ● W03 150 mm  0.92           │
+│  handles to drag its ends and faces           │ …  42 proposed · 18 accepted │
+│                                               │ [A]ccept [R]eject [N]ext     │
+│                                               │ Accept all ≥ 0.8             │
+└───────────────────────────────────────────────┴──────────────────────────────┘
+```
+
+- **The list** is sorted least sure first. Each row shows the kind, the type or thickness, the confidence and its reasons, and the assistant's note if it looked.
+- **Selecting a row** zooms the plan to it, highlights the points it came from, and selects the element, so its handles and Properties work.
+- **Keys:**
+  - A accepts, R rejects, N or Tab goes to the next undecided one, Shift+A accepts all above a threshold.
+  - Ctrl+Z undoes the last decision, as any step.
+- **Fixing:** drag ends and faces, or change the type in Properties. A fixed item counts as accepted.
+- **Missing walls** are drawn with the ordinary Wall tool, snapping to scan points (`snap.rs`, `cloud_point`). They go into the main model.
+- **A section view of the selected wall**, beside the plan, shows its face raster: it's where openings are checked.
+- **Deviation:** a toggle colours the cloud by distance to the model (blue on it, red off by more than 50 mm). The panel ends
+  with the summary of `scan_deviation`.
+
+Everything the panel does is a command (`scan_*`, `option`, `modify`), so it is tested with egui_kittest like the rest, and an
+agent can drive the same flow.
+
+## Where AI helps
+
+The engine finds the geometry; a language model is no use on millions of coordinates. The AI is a second layer that reads the
+proposal and looks at pictures of it:
+
+- **Triage.** Read each wall's confidence and reasons, and look at a picture of the slice with the proposals drawn over it.
+  Flag the doubtful ones: "a cabinet, not a wall", "a wall missing behind the shelving", "a glass partition".
+- **Types and names.** Choose wall types and materials from the project's library by thickness and position (exterior or
+  interior), name the rooms, and pick door and window families.
+- **Questions.** Ask the user where it can't tell, rather than guess.
+- **Never decide.** The AI only sorts and annotates; the user accepts.
+
+Two routes, both through the same commands:
+
+1. **An agent over MCP (Claude Code and others): works today.** `render` already returns a PNG to the agent. One addition:
+   `render` gains the scan slice with the proposal's items drawn and labelled.
+2. **The built-in assistant (`crates/assistant`): a policy change.** Today it deliberately gets no pictures (`tools.rs`: "no
+   picture"). Triage needs one new read-only tool, `look`, which returns that picture.
+   - It needs its own consent: pictures of a scanned building go to the provider the user chose.
+   - It needs its own cap, and an update to [crates/assistant/CLAUDE.md](../../crates/assistant/CLAUDE.md).
+   - Without consent, the assistant still triages from the numbers alone.
+
+## Tests
+
+- **A synthetic flat** in `crates/core/examples/cloud_corpus.rs`:
+  - rooms with walls of several thicknesses, one wall scanned from one side only;
+  - doors, a window, furniture, and noise and gaps like a real scan.
+- **What the tests check:**
+  - walls found within ±20 mm in axis and thickness;
+  - storeys within ±10 mm;
+  - doors by position and width;
+  - nothing proposed for the furniture;
+  - the same answer every run.
+- **Hostile parameters** (bands, sizes, empty and huge clouds) join `hostile_params_never_panic_or_break_the_model`.
+- **The UI** by kittest: find, accept, reject, the keys, and undo of one decision.
+- **A real scan** (a building with little surroundings) gives the numbers for each PR. The model drawn by hand from it is the
+  benchmark: the share of its walls found, and the false walls proposed.
+
+## Order of work (stacked PRs)
+
+1. Building blocks, `scan_levels`, 3D `measure`.
+2. `scan_walls` (straight) and its proposal.
+3. Proposals as a design option, and the Scan to Model panel for storeys and walls.
+4. `scan_slabs`, `scan_openings` and their panel steps.
+5. `scan_deviation` and the deviation colours.
+6. AI triage: `render` of a proposal for MCP, then the assistant's `look` behind consent.
+7. Later: curved walls, columns.

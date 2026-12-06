@@ -1449,6 +1449,30 @@ fn measure_reads_the_length_parts_and_angle_between_two_points_and_changes_nothi
     }
 }
 
+#[test]
+fn measure_between_two_points_in_space_reads_the_rise_and_the_run_too() {
+    let mut s = Session::new();
+    // Two scan points snapped in a 3D view: 3 m along, 4 m across and 12 m up.
+    let r = run(&mut s, "measure", json!({"from": [0, 0, 1000], "to": [3000, 4000, 13000]}));
+    assert_eq!((&r["length"], &r["plan"], &r["dz"]), (&json!(13000.0), &json!(5000.0), &json!(12000.0)), "{r}");
+    assert_eq!((&r["dx"], &r["dy"], &r["angle"]), (&json!(3000.0), &json!(4000.0), &json!(53.1301)), "{r}");
+    // Its slope from the level, degrees: straight up is 90.
+    assert_eq!(r["slope"], json!(67.3801), "{r}");
+    assert_eq!(run(&mut s, "measure", json!({"from": [5, 5, 0], "to": [5, 5, 2500]}))["slope"], json!(90.0));
+    // Two points of the plan read as they did: no `dz`, no `plan`.
+    let flat = run(&mut s, "measure", json!({"from": [0, 0], "to": [3000, 4000]}));
+    assert!(flat.get("dz").is_none() && flat.get("plan").is_none(), "{flat}");
+    // Both or neither have a height.
+    for (bad, says) in [
+        (json!({"from": [0, 0, 0], "to": [0, 0]}), "both"),
+        (json!({"from": [0, 0, f64::MAX], "to": [0, 0, 0]}), "from"),
+        (json!({"from": [0, 0, 0, 0], "to": [0, 0, 0]}), "from"),
+    ] {
+        let e = s.execute("measure", &bad).unwrap_err();
+        assert!(e.contains(says), "{bad}: {e}");
+    }
+}
+
 fn bimcraft_core_find(alias: &str) -> Option<&'static str> {
     crate::engine::find(alias).map(|c| c.id)
 }
