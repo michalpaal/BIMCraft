@@ -322,6 +322,7 @@ pub mod sample;
 pub mod scale;
 #[cfg(test)]
 mod scale_tests;
+pub mod scan_model;
 #[cfg(test)]
 mod scan_tests;
 #[cfg(test)]

@@ -451,6 +451,19 @@ pub static ALL: &[Command] = &[
         point_cloud_index,
         Files::Write,
     ),
+    edit(
+        "scan_levels",
+        ui_msg!("Scan Levels"),
+        &[],
+        "{cloud, spacing?, min_area?, apply?} finds the storeys of a building in a scan (`cloud`, the point cloud's id): its \
+         level surfaces of `min_area` m² or more (10 by default) among its points read `spacing` mm apart (50; 5 to 500), each \
+         a floor or a ceiling by which side of it the room is. Replies `storeys`, lowest first, each with its floor's \
+         `elevation`, its `ceiling`, the `slab` up to the next floor, its `area` in m², a `confidence` from 0 to 1 and the \
+         `reasons` it isn't more, and the `level` already standing there; `surfaces`, every level surface (`z`, `area`, `kind`: \
+         floor, ceiling, roof, ground, inner (a landing, a stage) or unclear); and `points`, those read. It changes nothing unless `apply` is true: then each storey with no \
+         level gets one, listed in `made`, all in one step",
+        scan_levels,
+    ),
     edit_files(
         "import_mesh",
         ui_msg!("Import Mesh"),
@@ -11930,6 +11943,53 @@ fn link_copc(s: &Session, c: &str, path: &std::path::Path, scale: f64, cap: usiz
 #[cfg(not(feature = "laz"))]
 fn link_copc(_: &Session, c: &str, _: &std::path::Path, _: f64, _: usize) -> Result<Result<Cloud, String>, String> {
     Err(bad(c, "this build reads no LAZ, so no COPC"))
+}
+
+/// The storeys a scan shows (`scan_model::levels`), proposed, or with `apply` given a level each where none stands.
+fn scan_levels(s: &mut Session, p: &Value) -> R {
+    let c = "scan_levels";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", crate::scan_model::SPACING, 5.0, 500.0)?;
+    let min_area = within(c, p, "min_area", 10.0, 0.1, 1e6)?;
+    let apply = flag_or(c, p, "apply", false)?;
+    // Its index, where the project or the session's folder of them has it; without, the top the project holds.
+    let indexed = s
+        .model
+        .clouds
+        .get(&pc.cloud)
+        .is_some_and(|k| k.attach_in(s.path.as_deref(), s.index_dir.as_deref()).is_ok() && k.indexed().is_some());
+    let found = crate::scan_model::levels(&s.model, &pc, spacing, min_area, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let round = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let mut made = Vec::new();
+    let mut storeys = Vec::new();
+    for st in &found.storeys {
+        let mut level = crate::scan_model::level_at(&s.model, st.elevation);
+        if apply && level.is_none() {
+            let r = self::level(s, &json!({"elevation": round(st.elevation)}))?;
+            level = r["id"].as_u64();
+            made.extend(level);
+        }
+        storeys.push(json!({
+            "elevation": round(st.elevation),
+            "ceiling": st.ceiling.map(round),
+            "height": st.ceiling.map(|z| round(z - st.elevation)),
+            "slab": st.slab.map(round),
+            "area": round(st.area),
+            "confidence": (st.confidence * 100.0).round() / 100.0,
+            "reasons": st.reasons,
+            "level": level,
+        }));
+    }
+    let surfaces: Vec<Value> =
+        found.surfaces.iter().map(|f| json!({"z": round(f.z), "area": round(f.area), "kind": f.kind.name()})).collect();
+    let mut out = json!({"cloud": id, "storeys": storeys, "surfaces": surfaces, "points": found.points, "indexed": indexed});
+    if apply {
+        out["made"] = json!(made);
+    }
+    Ok(out)
 }
 
 /// A scan's index: found again (at `path`, or where the project holds it), said of, built again from its files, or deleted;

@@ -1,7 +1,7 @@
 # Scan to model
 
-> **Status: being built.** The design below is agreed. Built so far: the building blocks (`cloud/query.rs`, `cloud/fit.rs`)
-> and `measure` in 3D. The rest is still the plan, and this page changes as each part lands.
+> **Status: being built.** The design below is agreed. Built so far: the building blocks (`cloud/query.rs`, `cloud/fit.rs`),
+> `measure` in 3D and `scan_levels` (`scan_model.rs`). The rest is still the plan, and this page changes as each part lands.
 
 A point cloud of an existing building becomes walls, floors, ceilings, doors and windows. The user reviews each one before it
 counts. This is assisted modelling, not a one-button conversion. No tool, commercial or open, models a real building
@@ -36,6 +36,17 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
 **proposes** by default: it returns JSON and changes nothing. `apply: true` builds what it proposed, as one undo step.
 
 - **`scan_levels {cloud, apply?}`.** Finds storeys, each with a floor elevation, a ceiling height and a confidence. Applying creates or moves `level`s.
+  **How `scan_levels` decides** (`scan_model.rs`):
+  - **Level surfaces.** Points lying level (normal within 18° of up, on a flat patch) make a histogram of heights. Its peaks
+    are surfaces of 10 m² or more (`min_area`); two peaks less than 200 mm apart over the same squares of plan are one.
+  - **Floor or ceiling.** In the squares a surface fills, a floor has things just over it (walls, furniture) and the
+    solid slab under it; a ceiling the other way round.
+  - **What stays unclear,** the neighbours decide: a slab's two faces lie close, a room's a storey apart.
+  - **Storeys.** Each floor gets the ceiling 1.8–8 m over it that covers most of it. A floor with no ceiling over it is a
+    roof where a ceiling lies under it, and the ground where none does. A smaller floor inside another's storey (a
+    landing, a stage) is no storey of its own.
+  - **On the test scan** (1.4 billion points, two storeys, a single-storey annex, sloping ground), it reads 2.6 million
+    points at 50 mm and finds both storeys in about 4 s.
 - **`scan_walls {cloud, level, band?, min_length?, directions?, apply?}`.**
   - Slices the band above the level (by default 0.8–1.6 m, over most furniture) and finds wall faces.
   - Pairs the faces into walls, each with an axis, a thickness, a base and a top, and joins them at corners.

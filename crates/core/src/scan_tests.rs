@@ -41,7 +41,7 @@ fn level(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Face {
 /// 0 and 8000; the north wall was scanned from inside only. On the ground floor a partition 150 thick runs north–south on
 /// x 6000 with a door 900 wide and 2100 high from y 1000, and one 100 thick runs east–west on y 4000 from the west wall to it.
 /// The south wall has a window from x 2000 to 3500, 900 to 2200 high. A table top 750 high, and a cabinet 1800 high against
-/// the north wall.
+/// the north wall. The ground lies 150 under the floor round it, and the roof is flat at 6000.
 pub(crate) fn flat() -> Vec<Face> {
     let mut f = Vec::new();
     for (z0, z1) in [(0.0, 2700.0), (3000.0, 5700.0)] {
@@ -71,6 +71,12 @@ pub(crate) fn flat() -> Vec<Face> {
     for y in [3950.0, 4050.0] {
         f.push(wall(0.0, y, 5925.0, y, 0.0, 2700.0));
     }
+    // The ground round it, 150 under the floor, two metres wide; and its flat roof, scanned from above, over a 300 slab.
+    f.push(level(-2300.0, -2300.0, 12300.0, -300.0, -150.0));
+    f.push(level(-2300.0, 8300.0, 12300.0, 10300.0, -150.0));
+    f.push(level(-2300.0, -300.0, -300.0, 8300.0, -150.0));
+    f.push(level(10300.0, -300.0, 12300.0, 8300.0, -150.0));
+    f.push(level(-300.0, -300.0, 10300.0, 8300.0, 6000.0));
     // The table and the cabinet.
     f.push(level(7000.0, 5000.0, 8200.0, 5800.0, 750.0));
     f.push(wall(8500.0, 7400.0, 9100.0, 7400.0, 0.0, 1800.0));
@@ -179,4 +185,62 @@ fn a_scan_gives_its_points_in_a_box_as_finely_as_asked_from_its_index_too() {
     let (id, _) = scanned(&mut plain, "box-plain", 50.0, false);
     let got = cloud_of(&plain, id).points_in(rel(lo), rel(hi), 0.0, usize::MAX, None).unwrap();
     assert_eq!(got.len(), want);
+}
+
+/// What `scan_levels` says of each storey: its floor, ceiling, slab and confidence.
+fn storeys(r: &Value) -> Vec<(f64, f64, f64)> {
+    r["storeys"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|s| (s["elevation"].as_f64().unwrap(), s["ceiling"].as_f64().unwrap_or(f64::NAN), s["confidence"].as_f64().unwrap()))
+        .collect()
+}
+
+#[test]
+fn scan_levels_finds_each_storey_by_its_floor_and_ceiling_and_leaves_the_furniture_out() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "levels", 50.0, true);
+    let levels = s.model.levels().len();
+    let before = run(&mut s, "inspect", json!({}))["history"].clone();
+    let r = run(&mut s, "scan_levels", json!({"cloud": id}));
+    let found = storeys(&r);
+    assert_eq!(found.len(), 2, "{r}");
+    for ((floor, ceiling, sure), (f, c)) in found.iter().zip([(0.0, 2700.0), (3000.0, 5700.0)]) {
+        assert!((floor - f).abs() <= 10.0 && (ceiling - c).abs() <= 10.0 && *sure >= 0.8, "{r}");
+    }
+    // The slab between them, from the lower ceiling to the upper floor.
+    assert!((r["storeys"][0]["slab"].as_f64().unwrap() - 300.0).abs() <= 20.0, "{r}");
+    // The table's top and the cabinet's are too small to be floors; the roof and the ground are no storeys.
+    let kinds: Vec<(f64, &str)> =
+        r["surfaces"].as_array().unwrap().iter().map(|f| (f["z"].as_f64().unwrap(), f["kind"].as_str().unwrap())).collect();
+    let want = [(-150.0, "ground"), (0.0, "floor"), (2700.0, "ceiling"), (3000.0, "floor"), (5700.0, "ceiling"), (6000.0, "roof")];
+    assert_eq!(kinds.len(), want.len(), "{r}");
+    for ((z, kind), (wz, wkind)) in kinds.iter().zip(want) {
+        assert!((z - wz).abs() <= 10.0 && *kind == wkind, "{r}");
+    }
+    // A new project's levels stand where the floors are: they're named, and nothing changed.
+    assert!(r["storeys"][0]["level"].is_u64() && r["storeys"][1]["level"].is_u64(), "{r}");
+    assert_eq!((s.model.levels().len(), run(&mut s, "inspect", json!({}))["history"].clone()), (levels, before));
+    // The scan raised a metre: applying makes a level at each floor, in one step.
+    let Some(crate::model::Element::PointCloud(pc)) = s.model.elements.get(id) else { panic!() };
+    let offset = pc.offset;
+    run(&mut s, "modify", json!({"id": id, "offset": offset + 1000.0}));
+    let r = run(&mut s, "scan_levels", json!({"cloud": id, "apply": true}));
+    let made: Vec<f64> = r["made"].as_array().unwrap().iter().map(|l| s.model.elevation(l.as_u64().unwrap())).collect();
+    assert_eq!(made.len(), 2, "{r}");
+    assert!((made[0] - 1000.0).abs() <= 10.0 && (made[1] - 4000.0).abs() <= 10.0, "{made:?}");
+    run(&mut s, "undo", json!({}));
+    assert_eq!(s.model.levels().len(), levels);
+    // What it can't take.
+    for bad in [
+        json!({}),
+        json!({"cloud": s.model.levels()[0].0}),
+        json!({"cloud": id, "spacing": -1}),
+        json!({"cloud": id, "spacing": 1e9}),
+        json!({"cloud": id, "min_area": -1}),
+        json!({"cloud": id, "apply": "yes"}),
+    ] {
+        assert!(s.execute("scan_levels", &bad).is_err(), "{bad}");
+    }
 }
