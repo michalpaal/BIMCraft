@@ -1,0 +1,609 @@
+//! Scan to Model: a window beside the views that reads a placed scan for its storeys and its walls (`scan_levels`,
+//! `scan_walls`, on a thread of their own with progress and Cancel), lists what they propose least sure first, and lets the
+//! user keep or drop each (A, R, N; Shift+A keeps every sure one) while the plan shows them over the scan. What was kept is
+//! built by `scan_accept`, one undo step, without reading the scan again ([scan to model](../../docs/areas/scan-to-model.md)).
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+use bimcraft_core::engine::Session;
+use bimcraft_core::model::{Element, Id};
+use bimcraft_core::progress::{CANCELLED, Progress};
+use bimcraft_i18n::msg;
+use egui::{Align2, Color32, Context, FontId, Key, Modifiers, Painter, ProgressBar, RichText, Stroke, vec2};
+use serde_json::{Value, json};
+
+use crate::lang::{t, tf};
+use crate::style::pal;
+use crate::{BimApp, Sheet};
+
+/// How sure a proposal must be for Shift+A (Accept Sure) to keep it.
+pub(crate) const SURE: f64 = 0.8;
+
+/// The two steps, as the window's tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Step {
+    Storeys,
+    Walls,
+}
+
+/// What the user said of a proposal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Choice {
+    Open,
+    Accept,
+    Reject,
+    /// Built already.
+    Made,
+}
+
+/// A storey `scan_levels` proposed.
+#[derive(Clone, Debug)]
+pub(crate) struct StoreyRow {
+    pub(crate) elevation: f64,
+    pub(crate) height: Option<f64>,
+    pub(crate) area: f64,
+    pub(crate) confidence: f64,
+    pub(crate) reasons: Vec<String>,
+    /// The level standing there already.
+    pub(crate) level: Option<Id>,
+    pub(crate) choice: Choice,
+}
+
+/// A wall `scan_walls` proposed.
+#[derive(Clone, Debug)]
+pub(crate) struct WallRow {
+    pub(crate) key: u64,
+    pub(crate) from: [f64; 2],
+    pub(crate) to: [f64; 2],
+    pub(crate) length: f64,
+    pub(crate) thickness: f64,
+    pub(crate) faces: u64,
+    pub(crate) confidence: f64,
+    pub(crate) reasons: Vec<String>,
+    pub(crate) choice: Choice,
+}
+
+/// A scan read on a thread of its own.
+pub(crate) struct ScanJob {
+    step: Step,
+    pub(crate) progress: Arc<Progress>,
+    answer: Receiver<Result<Value, String>>,
+    since: Instant,
+}
+
+/// The Scan to Model window's state.
+pub(crate) struct ScanToModel {
+    pub(crate) cloud: Option<Id>,
+    pub(crate) step: Step,
+    pub(crate) storeys: Vec<StoreyRow>,
+    /// The level the walls are found on, and were found on.
+    pub(crate) level: Option<Id>,
+    pub(crate) walls_level: Option<Id>,
+    pub(crate) walls: Vec<WallRow>,
+    /// How tall the walls are built: the storey's ceiling less its floor, as `scan_walls` said.
+    pub(crate) height: f64,
+    /// The row the keys act on.
+    pub(crate) current: Option<usize>,
+    pub(crate) job: Option<ScanJob>,
+    pub(crate) message: Option<(String, bool)>,
+}
+
+impl ScanToModel {
+    fn new(app: &BimApp) -> ScanToModel {
+        let cloud = clouds(&app.session.model).first().map(|c| c.0);
+        let level = app.plan_level().or_else(|| app.session.model.levels().first().map(|l| l.0));
+        ScanToModel {
+            cloud,
+            step: Step::Storeys,
+            storeys: Vec::new(),
+            level,
+            walls_level: None,
+            walls: Vec::new(),
+            height: 2700.0,
+            current: None,
+            job: None,
+            message: None,
+        }
+    }
+
+    /// The rows of the step shown: how many, and each one's choice.
+    fn choices(&self) -> Vec<Choice> {
+        match self.step {
+            Step::Storeys => self.storeys.iter().map(|s| s.choice).collect(),
+            Step::Walls => self.walls.iter().map(|w| w.choice).collect(),
+        }
+    }
+
+    fn set(&mut self, i: usize, c: Choice) {
+        let row = match self.step {
+            Step::Storeys => self.storeys.get_mut(i).map(|s| &mut s.choice),
+            Step::Walls => self.walls.get_mut(i).map(|w| &mut w.choice),
+        };
+        if let Some(choice) = row.filter(|c| **c != Choice::Made) {
+            *choice = c;
+        }
+    }
+
+    /// The next row after `i` still open, or after it at all.
+    fn next(&self, i: usize) -> Option<usize> {
+        let choices = self.choices();
+        let n = choices.len();
+        (1..=n).map(|k| (i + k) % n).find(|&j| choices[j] == Choice::Open).or_else(|| (i + 1 < n).then_some(i + 1))
+    }
+
+    /// A, R or N on the current row: keep it, drop it, or leave it; the next open row is current after.
+    pub(crate) fn decide(&mut self, c: Option<Choice>) {
+        let Some(i) = self.current else {
+            self.current = self.choices().iter().position(|c| *c == Choice::Open);
+            return;
+        };
+        if let Some(c) = c {
+            self.set(i, c);
+        }
+        self.current = self.next(i).or(Some(i));
+    }
+
+    /// Shift+A: every open row at least `SURE` kept.
+    pub(crate) fn accept_sure(&mut self) {
+        let sure: Vec<usize> = match self.step {
+            Step::Storeys => self.storeys.iter().enumerate().filter(|(_, s)| s.confidence >= SURE).map(|(i, _)| i).collect(),
+            Step::Walls => self.walls.iter().enumerate().filter(|(_, w)| w.confidence >= SURE).map(|(i, _)| i).collect(),
+        };
+        let choices = self.choices();
+        for i in sure {
+            if choices[i] == Choice::Open {
+                self.set(i, Choice::Accept);
+            }
+        }
+    }
+}
+
+/// The scans placed in the project: each one's id and name.
+fn clouds(m: &bimcraft_core::model::Model) -> Vec<(Id, String)> {
+    m.elements
+        .iter()
+        .filter_map(|(id, e)| match e {
+            Element::PointCloud(pc) => Some((*id, pc.cloud.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn f(v: &Value, k: &str) -> f64 {
+    v.get(k).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn xy(v: &Value, k: &str) -> [f64; 2] {
+    match v.get(k).and_then(Value::as_array).map(Vec::as_slice) {
+        Some([x, y]) => [x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0)],
+        _ => [0.0, 0.0],
+    }
+}
+
+fn reasons(v: &Value) -> Vec<String> {
+    v.get("reasons").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+/// `scan_levels`' reply as rows.
+pub(crate) fn storey_rows(r: &Value) -> Vec<StoreyRow> {
+    r["storeys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| StoreyRow {
+            elevation: f(s, "elevation"),
+            height: s.get("height").and_then(Value::as_f64),
+            area: f(s, "area"),
+            confidence: f(s, "confidence"),
+            reasons: reasons(s),
+            level: s.get("level").and_then(Value::as_u64),
+            choice: if s.get("level").and_then(Value::as_u64).is_some() { Choice::Made } else { Choice::Open },
+        })
+        .collect()
+}
+
+/// `scan_walls`' reply as rows, least sure first.
+pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
+    let mut rows: Vec<WallRow> = r["walls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| WallRow {
+            key: w.get("key").and_then(Value::as_u64).unwrap_or(0),
+            from: xy(w, "from"),
+            to: xy(w, "to"),
+            length: f(w, "length"),
+            thickness: f(w, "thickness"),
+            faces: w.get("faces").and_then(Value::as_u64).unwrap_or(0),
+            confidence: f(w, "confidence"),
+            reasons: reasons(w),
+            choice: Choice::Open,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.confidence.total_cmp(&b.confidence).then(b.length.total_cmp(&a.length)));
+    rows
+}
+
+/// A proposal's colour on the plan: kept green, dropped grey, open by how sure it is.
+pub(crate) fn ink(choice: Choice, confidence: f64) -> Color32 {
+    match choice {
+        Choice::Accept => Color32::from_rgb(40, 170, 80),
+        Choice::Reject => Color32::from_rgba_unmultiplied(140, 140, 140, 90),
+        Choice::Made => Color32::from_rgba_unmultiplied(40, 170, 80, 60),
+        Choice::Open if confidence >= SURE => Color32::from_rgb(30, 120, 230),
+        Choice::Open if confidence >= 0.5 => Color32::from_rgb(235, 160, 20),
+        Choice::Open => Color32::from_rgb(220, 50, 50),
+    }
+}
+
+fn choice_word(c: Choice) -> &'static str {
+    match c {
+        Choice::Open => msg!("Open"),
+        Choice::Accept => msg!("Accept"),
+        Choice::Reject => msg!("Reject"),
+        Choice::Made => msg!("Made"),
+    }
+}
+
+impl BimApp {
+    /// Insert > Scan to Model, opened; one already open stays as it is.
+    pub(crate) fn open_scan_to_model(&mut self) {
+        if self.scan_to_model.is_none() {
+            self.scan_to_model = Some(ScanToModel::new(self));
+        }
+    }
+
+    /// Starts `scan_levels` or `scan_walls` on a thread of its own.
+    pub(crate) fn scan_find(&mut self, d: &mut ScanToModel, step: Step) {
+        let Some(cloud) = d.cloud else {
+            d.message = Some((t("Place a scan first: Insert > Point Cloud.").to_string(), true));
+            return;
+        };
+        let (id, params) = match step {
+            Step::Storeys => ("scan_levels", json!({"cloud": cloud})),
+            Step::Walls => match d.level {
+                Some(level) => ("scan_walls", json!({"cloud": cloud, "level": level})),
+                None => {
+                    d.message = Some((t("Pick the level to find walls on.").to_string(), true));
+                    return;
+                }
+            },
+        };
+        let progress = Arc::new(Progress::new());
+        let (send, answer) = channel();
+        let (model, path, dir, watched) =
+            (Arc::clone(&self.session.model), self.session.path.clone(), self.session.index_dir.clone(), Arc::clone(&progress));
+        let spawned = std::thread::Builder::new().name("scan to model".into()).spawn(move || {
+            let _ = send.send(Session::propose_ahead(model, path, dir, id, &params, Some(watched)));
+        });
+        match spawned {
+            Ok(_) => {
+                d.job = Some(ScanJob { step, progress, answer, since: Instant::now() });
+                d.message = None;
+            }
+            Err(e) => d.message = Some((e.to_string(), true)),
+        }
+    }
+
+    /// Takes a finished read's proposals.
+    fn scan_poll(&mut self, ctx: &Context, d: &mut ScanToModel) {
+        let Some(job) = &d.job else { return };
+        let answer = match job.answer.try_recv() {
+            Ok(a) => a,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("the read stopped without an answer".to_string()),
+        };
+        let Some(job) = d.job.take() else { return };
+        match answer {
+            Ok(r) => match job.step {
+                Step::Storeys => {
+                    d.storeys = storey_rows(&r);
+                    d.current = d.storeys.iter().position(|s| s.choice == Choice::Open);
+                    let n = d.storeys.len();
+                    d.message =
+                        Some((tf("{} storeys found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                }
+                Step::Walls => {
+                    d.walls = wall_rows(&r);
+                    d.walls_level = d.level;
+                    d.height = (f(&r, "top") - f(&r, "base")).max(100.0);
+                    d.current = (!d.walls.is_empty()).then_some(0);
+                    let n = d.walls.len();
+                    d.message = Some((tf("{} walls found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                }
+            },
+            Err(e) => {
+                let e = if e.ends_with(CANCELLED) { t("Cancelled.").to_string() } else { e };
+                d.message = Some((e, true));
+            }
+        }
+    }
+
+    /// Builds what was kept of the step shown: one `scan_accept`, one undo step.
+    pub(crate) fn scan_create(&mut self, d: &mut ScanToModel) {
+        let params = match d.step {
+            Step::Storeys => {
+                let levels: Vec<f64> = d.storeys.iter().filter(|s| s.choice == Choice::Accept).map(|s| s.elevation).collect();
+                json!({"levels": levels})
+            }
+            Step::Walls => {
+                let walls: Vec<Value> = d
+                    .walls
+                    .iter()
+                    .filter(|w| w.choice == Choice::Accept)
+                    .map(|w| json!({"from": w.from, "to": w.to, "thickness": w.thickness}))
+                    .collect();
+                json!({"walls": walls, "level": d.walls_level, "height": d.height})
+            }
+        };
+        match self.exec("scan_accept", &params) {
+            Ok(r) => {
+                let made = r["made"].as_array().map_or(0, Vec::len);
+                match d.step {
+                    Step::Storeys => {
+                        for s in d.storeys.iter_mut().filter(|s| s.choice == Choice::Accept) {
+                            s.choice = Choice::Made;
+                            s.level = bimcraft_core::scan_model::level_at(&self.session.model, s.elevation);
+                        }
+                        if d.level.is_none() {
+                            d.level = d.storeys.iter().find_map(|s| s.level);
+                        }
+                    }
+                    Step::Walls => d.walls.iter_mut().filter(|w| w.choice == Choice::Accept).for_each(|w| w.choice = Choice::Made),
+                }
+                d.message = Some((tf("{} made, one undo step.", &[&made.to_string()]), false));
+            }
+            Err(e) => d.message = Some((e, true)),
+        }
+    }
+
+    /// Shows the current wall: the plan of its level, centred on it.
+    fn scan_show(&mut self, d: &ScanToModel) {
+        let (Some(level), Some(w)) = (d.walls_level, d.current.and_then(|i| d.walls.get(i))) else { return };
+        if self.plan_level() != Some(level) {
+            self.open_sheet(Sheet::Plan(level));
+        }
+        let key = self.plan_key().unwrap_or(level);
+        self.canvas.centre(key, bimcraft_core::geom::P2((w.from[0] + w.to[0]) / 2.0, (w.from[1] + w.to[1]) / 2.0));
+    }
+
+    /// Insert > Scan to Model: a window beside the views.
+    pub(crate) fn scan_to_model_window(&mut self, ctx: &Context) {
+        let Some(mut d) = self.scan_to_model.take() else { return };
+        self.scan_poll(ctx, &mut d);
+        let mut open = true;
+        let mut create = false;
+        let mut find = None;
+        let mut show = false;
+        let shown = egui::Window::new(t("Scan to Model"))
+            .id(egui::Id::new("scan-to-model"))
+            .open(&mut open)
+            .resizable(true)
+            .default_size(vec2(560.0, 520.0))
+            .min_size(vec2(380.0, 260.0))
+            .show(ctx, |ui| {
+                let m = Arc::clone(&self.session.model);
+                let scans = clouds(&m);
+                ui.horizontal(|ui| {
+                    ui.label(t("Scan:"));
+                    let name = d.cloud.and_then(|c| scans.iter().find(|s| s.0 == c)).map_or_else(|| t("None").to_string(), |s| s.1.clone());
+                    egui::ComboBox::from_id_salt("scan-cloud").selected_text(name).show_ui(ui, |ui| {
+                        for (id, name) in &scans {
+                            ui.selectable_value(&mut d.cloud, Some(*id), name);
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    for (step, label) in [(Step::Storeys, msg!("1 Storeys")), (Step::Walls, msg!("2 Walls"))] {
+                        if ui.selectable_label(d.step == step, t(label)).clicked() && d.step != step {
+                            d.step = step;
+                            d.current = None;
+                        }
+                    }
+                });
+                ui.separator();
+                if d.step == Step::Walls {
+                    ui.horizontal(|ui| {
+                        ui.label(t("Level:"));
+                        let levels = m.levels();
+                        let name = d
+                            .level
+                            .and_then(|l| levels.iter().find(|x| x.0 == l))
+                            .map_or_else(|| t("None").to_string(), |l| l.1.name.clone());
+                        egui::ComboBox::from_id_salt("scan-level").selected_text(name).show_ui(ui, |ui| {
+                            for (id, l) in &levels {
+                                ui.selectable_value(&mut d.level, Some(*id), format!("{} ({})", l.name, m.units.with_unit(l.elevation)));
+                            }
+                        });
+                    });
+                }
+                match &d.job {
+                    Some(job) => {
+                        let (stage, done) = job.progress.now();
+                        let words = if stage.is_empty() { t(msg!("Reading the scan")) } else { t(stage) };
+                        ui.label(RichText::new(format!("{words} · {} s", job.since.elapsed().as_secs())).color(pal().muted));
+                        let bar = match done {
+                            Some(f) => ProgressBar::new(f).show_percentage(),
+                            None => ProgressBar::new(0.0).animate(true),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.add(bar.desired_width(300.0));
+                            if ui.button(t("Cancel")).clicked() {
+                                job.progress.cancel();
+                            }
+                        });
+                    }
+                    None => {
+                        let label = match d.step {
+                            Step::Storeys => msg!("Find Storeys"),
+                            Step::Walls => msg!("Find Walls"),
+                        };
+                        if ui.add_enabled(d.cloud.is_some(), egui::Button::new(t(label))).clicked() {
+                            find = Some(d.step);
+                        }
+                    }
+                }
+                ui.separator();
+                let (rows, open_n, kept) = {
+                    let c = d.choices();
+                    (c.len(), c.iter().filter(|c| **c == Choice::Open).count(), c.iter().filter(|c| **c == Choice::Accept).count())
+                };
+                if rows > 0 {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tf(
+                                "{} proposed · {} open · {} kept",
+                                &[&rows.to_string(), &open_n.to_string(), &kept.to_string()],
+                            ))
+                            .color(pal().muted),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Accept (A)")).clicked() {
+                            d.decide(Some(Choice::Accept));
+                            show = true;
+                        }
+                        if ui.button(t("Reject (R)")).clicked() {
+                            d.decide(Some(Choice::Reject));
+                            show = true;
+                        }
+                        if ui.button(t("Next (N)")).clicked() {
+                            d.decide(None);
+                            show = true;
+                        }
+                        if ui.button(t("Accept Sure (Shift+A)")).clicked() {
+                            d.accept_sure();
+                        }
+                    });
+                    let words = match d.step {
+                        Step::Storeys => msg!("Create {} Levels"),
+                        Step::Walls => msg!("Create {} Walls"),
+                    };
+                    if ui
+                        .add_enabled(
+                            kept > 0 && d.job.is_none(),
+                            egui::Button::new(RichText::new(tf(words, &[&kept.to_string()])).strong()),
+                        )
+                        .clicked()
+                    {
+                        create = true;
+                    }
+                    ui.separator();
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match d.step {
+                    Step::Storeys => {
+                        for (i, s) in d.storeys.iter().enumerate() {
+                            let text = format!(
+                                "{}  ·  {} {}  ·  {} m²  ·  {:.0}%{}",
+                                m.units.with_unit(s.elevation),
+                                t("height"),
+                                s.height.map_or_else(|| "?".to_string(), |h| m.units.with_unit(h)),
+                                s.area.round(),
+                                s.confidence * 100.0,
+                                if s.level.is_some() { format!("  ·  {}", t("a level stands there")) } else { String::new() },
+                            );
+                            let row = ui.horizontal(|ui| {
+                                ui.label(RichText::new(t(choice_word(s.choice))).color(ink(s.choice, s.confidence)).strong());
+                                ui.selectable_label(d.current == Some(i), text)
+                            });
+                            if row.inner.clicked() {
+                                d.current = Some(i);
+                            }
+                            if !s.reasons.is_empty() {
+                                ui.label(RichText::new(s.reasons.join("; ")).small().color(pal().muted));
+                            }
+                        }
+                    }
+                    Step::Walls => {
+                        for (i, w) in d.walls.iter().enumerate() {
+                            let text = format!(
+                                "#{}  {}  ·  {} {}  ·  {} {}  ·  {:.0}%",
+                                w.key,
+                                m.units.with_unit(w.length),
+                                t("thick"),
+                                m.units.with_unit(w.thickness),
+                                w.faces,
+                                t(if w.faces == 1 { msg!("face") } else { msg!("faces") }),
+                                w.confidence * 100.0,
+                            );
+                            let row = ui.horizontal(|ui| {
+                                ui.label(RichText::new(t(choice_word(w.choice))).color(ink(w.choice, w.confidence)).strong());
+                                ui.selectable_label(d.current == Some(i), text)
+                            });
+                            if row.inner.clicked() {
+                                d.current = Some(i);
+                                show = true;
+                            }
+                            if !w.reasons.is_empty() {
+                                ui.label(RichText::new(w.reasons.join("; ")).small().color(pal().muted));
+                            }
+                        }
+                    }
+                });
+                if let Some((text, error)) = &d.message {
+                    ui.label(if *error { RichText::new(text).color(pal().error) } else { RichText::new(text) });
+                }
+            });
+        // The keys, while the pointer is over the window: A keeps, R drops, N leaves the current row; Shift+A keeps the sure.
+        let over = shown.as_ref().is_some_and(|w| w.response.contains_pointer());
+        if over && !ctx.egui_wants_keyboard_input() && d.choices().iter().any(|c| *c != Choice::Made) {
+            ctx.input_mut(|i| {
+                if i.consume_key(Modifiers::SHIFT, Key::A) {
+                    d.accept_sure();
+                } else if i.consume_key(Modifiers::NONE, Key::A) {
+                    d.decide(Some(Choice::Accept));
+                    show = true;
+                } else if i.consume_key(Modifiers::NONE, Key::R) {
+                    d.decide(Some(Choice::Reject));
+                    show = true;
+                } else if i.consume_key(Modifiers::NONE, Key::N) {
+                    d.decide(None);
+                    show = true;
+                }
+            });
+        }
+        if let Some(step) = find {
+            self.scan_find(&mut d, step);
+        }
+        if create {
+            self.scan_create(&mut d);
+        }
+        if show && d.step == Step::Walls {
+            self.scan_show(&d);
+        }
+        if open {
+            self.scan_to_model = Some(d);
+        } else if let Some(job) = d.job {
+            job.progress.cancel();
+        }
+    }
+
+    /// The walls proposed on `level`'s plan, over the scan: each as thick as proposed, coloured by what was said of it or how
+    /// sure it is, the current one outlined and numbered.
+    pub(crate) fn paint_scan_proposals(&self, p: &Painter, level: Id, screen: &dyn Fn([f64; 2]) -> egui::Pos2) {
+        let Some(d) = &self.scan_to_model else { return };
+        if d.step != Step::Walls || d.walls_level != Some(level) {
+            return;
+        }
+        for (i, w) in d.walls.iter().enumerate() {
+            let (a, b) = (screen(w.from), screen(w.to));
+            let k = if w.length > 0.0 { a.distance(b) / w.length as f32 } else { 0.0 };
+            let width = (w.thickness as f32 * k).max(2.0);
+            let colour = ink(w.choice, w.confidence);
+            p.line_segment([a, b], Stroke::new(width, colour.gamma_multiply(0.55)));
+            p.line_segment([a, b], Stroke::new(1.0, colour));
+            if d.current == Some(i) {
+                let n = (b - a).normalized().rot90() * (width / 2.0 + 4.0);
+                let ring = Stroke::new(2.0, pal().accent);
+                p.line_segment([a + n, b + n], ring);
+                p.line_segment([a - n, b - n], ring);
+                p.text(a.lerp(b, 0.5) + n * 2.0, Align2::CENTER_CENTER, format!("#{}", w.key), FontId::proportional(13.0), pal().accent);
+            }
+        }
+    }
+}

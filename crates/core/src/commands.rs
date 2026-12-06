@@ -465,6 +465,17 @@ pub static ALL: &[Command] = &[
         scan_levels,
     ),
     edit(
+        "scan_accept",
+        ui_msg!("Accept Scan Proposals"),
+        &[],
+        "{levels?: [elevation…], walls?: [{from: [x, y], to: [x, y], thickness}], level?, height?} builds what a review of \
+         `scan_levels` and `scan_walls` kept, without reading the scan again: a level at each elevation (mm) where none stands, \
+         and each wall on `level` (the lowest unless given), `height` mm tall (2700 by default; `scan_walls` replies it as \
+         `top` less `base`), of a wall type as thick (rounded to 5 mm: one of the project's within 3 mm, or a new \
+         `Scan <thickness>`). Replies `made`, all in one step",
+        scan_accept,
+    ),
+    edit(
         "scan_walls",
         ui_msg!("Scan Walls"),
         &[],
@@ -476,7 +487,7 @@ pub static ALL: &[Command] = &[
          and `to`, its `length`, `thickness`, `faces` (2, or 1: seen from one side, its thickness taken from the walls it meets \
          or guessed), the `points` on its faces, `rms` (how far they stray, mm), a `confidence` from 0 to 1 and the `reasons` \
          it isn't more; `base`, `top` (the ceiling, or a guess when `ceiling` is false), `band` and `directions` (degrees \
-         from east, of the walls' faces' normals). It changes nothing unless `apply` is true (every wall) or a list of keys: \
+         from east, of the walls' faces' normals); `dropped`, the walls it left out, each with `why`. It changes nothing unless `apply` is true (every wall) or a list of keys: \
          then each becomes a wall from the level to the top, of a type as thick (one of the project's within 3 mm, or a new \
          `Scan <thickness>`), listed in `made`, all in one step",
         scan_walls,
@@ -12076,6 +12087,14 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
         "directions": found.directions.iter().map(|d| (d * 100.0).round() / 100.0).collect::<Vec<f64>>(),
         "points": found.points,
         "walls": walls,
+        "dropped": found.dropped.iter().map(|w| json!({
+            "from": [round(w.from[0]), round(w.from[1])],
+            "to": [round(w.to[0]), round(w.to[1])],
+            "thickness": round(w.thickness),
+            "faces": w.faces,
+            "points": w.points,
+            "why": w.dropped,
+        })).collect::<Vec<Value>>(),
     });
     if let Some(keys) = apply {
         if let Some(keys) = &keys
@@ -12089,24 +12108,81 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
             if keys.as_ref().is_some_and(|k| !k.contains(&(i as u64 + 1))) {
                 continue;
             }
-            let thickness = (w.thickness / 5.0).round() * 5.0;
-            let name = match s.model.types.wall.iter().find(|(_, t)| t.curtain.is_none() && (t.thickness - thickness).abs() <= 3.0) {
-                Some((name, _)) => name.clone(),
-                None => {
-                    let name = format!("Scan {thickness}");
-                    edit_type(s, &json!({"category": "wall", "name": name, "thickness": thickness}))?;
-                    name
-                }
-            };
-            let r = wall(
-                s,
-                &json!({"points": [[w.from[0], w.from[1]], [w.to[0], w.to[1]]], "type": name, "level": level_id, "height": height}),
-            )?;
-            made.extend(r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+            made.extend(scan_wall(s, w.from, w.to, w.thickness, level_id, height)?);
         }
         out["made"] = json!(made);
     }
     Ok(out)
+}
+
+/// A wall a scan showed, from `from` to `to` on `level` and `height` tall, of a wall type `thickness` thick (rounded to 5 mm):
+/// one of the project's within 3 mm, or a new `Scan <thickness>`. Its ids.
+fn scan_wall(s: &mut Session, from: [f64; 2], to: [f64; 2], thickness: f64, level: u64, height: f64) -> Result<Vec<u64>, String> {
+    let thickness = (thickness / 5.0).round() * 5.0;
+    let name = match s.model.types.wall.iter().find(|(_, t)| t.curtain.is_none() && (t.thickness - thickness).abs() <= 3.0) {
+        Some((name, _)) => name.clone(),
+        None => {
+            let name = format!("Scan {thickness}");
+            edit_type(s, &json!({"category": "wall", "name": name, "thickness": thickness}))?;
+            name
+        }
+    };
+    let r = wall(s, &json!({"points": [from, to], "type": name, "level": level, "height": height}))?;
+    Ok(r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect())
+}
+
+/// What a review of `scan_levels` and `scan_walls` kept, built without reading the scan again: a level at each of `levels`'
+/// elevations where none stands, and each of `walls` on `level`, `height` tall.
+fn scan_accept(s: &mut Session, p: &Value) -> R {
+    let c = "scan_accept";
+    let mut made = Vec::new();
+    let levels = match p.get("levels") {
+        v if absent(v) => Vec::new(),
+        Some(Value::Array(v)) if v.len() <= 1000 => v
+            .iter()
+            .map(|e| {
+                e.as_f64().filter(|z| z.is_finite() && z.abs() <= MAX_COORD).ok_or_else(|| bad(c, format!("`levels`: {e} is no elevation")))
+            })
+            .collect::<Result<Vec<f64>, _>>()?,
+        Some(v) => return Err(bad(c, format!("`levels` is a list of elevations, mm, at most 1000, got {v}"))),
+        None => Vec::new(),
+    };
+    for z in levels {
+        if crate::scan_model::level_at(&s.model, z).is_none() {
+            let r = self::level(s, &json!({"elevation": z}))?;
+            made.extend(r["id"].as_u64());
+        }
+    }
+    let walls = match p.get("walls") {
+        v if absent(v) => Vec::new(),
+        Some(Value::Array(v)) if v.len() <= 10_000 => v.clone(),
+        Some(v) => return Err(bad(c, format!("`walls` is a list of {{from, to, thickness}}, at most 10000, got {v}"))),
+        None => Vec::new(),
+    };
+    if !walls.is_empty() {
+        let level = level_param(c, &s.model, p, "level")?;
+        let level_id = s.model.elements.id(level).ok_or_else(|| bad(c, "no such level"))?;
+        let height = within(c, p, "height", 2700.0, 100.0, 100_000.0)?;
+        let point = |w: &Value, k: &str| -> Result<[f64; 2], String> {
+            match w.get(k).and_then(Value::as_array).map(Vec::as_slice) {
+                Some([x, y]) => match (x.as_f64(), y.as_f64()) {
+                    (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x.abs() <= MAX_COORD && y.abs() <= MAX_COORD => Ok([x, y]),
+                    _ => Err(bad(c, format!("`{k}` of a wall is [x, y] mm, got {w}"))),
+                },
+                _ => Err(bad(c, format!("each wall is {{from: [x, y], to: [x, y], thickness}}, got {w}"))),
+            }
+        };
+        for w in &walls {
+            let (from, to) = (point(w, "from")?, point(w, "to")?);
+            let thickness = w
+                .get("thickness")
+                .and_then(Value::as_f64)
+                .filter(|t| t.is_finite() && (10.0..=3000.0).contains(t))
+                .ok_or_else(|| bad(c, format!("a wall's `thickness` is 10 to 3000 mm, got {w}")))?;
+            made.extend(scan_wall(s, from, to, thickness, level_id, height)?);
+        }
+    }
+    Ok(json!({"made": made}))
 }
 
 /// A scan's index: found again (at `path`, or where the project holds it), said of, built again from its files, or deleted;

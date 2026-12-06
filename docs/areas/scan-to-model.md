@@ -1,8 +1,9 @@
 # Scan to model
 
 > **Status: being built.** The design below is agreed. Built so far: the building blocks (`cloud/query.rs`, `cloud/fit.rs`),
-> `measure` in 3D, `scan_levels` and `scan_walls` (straight walls; `scan_model.rs`). The rest is still the plan, and this page
-> changes as each part lands.
+> `measure` in 3D, `scan_levels` and `scan_walls` (straight walls; `scan_model.rs`), `scan_accept`, and the desktop's Scan to
+> Model window in its first form (below, *The desktop today*). The rest is still the plan, and this page changes as each part
+> lands.
 
 A point cloud of an existing building becomes walls, floors, ceilings, doors and windows. The user reviews each one before it
 counts. This is assisted modelling, not a one-button conversion. No tool, commercial or open, models a real building
@@ -63,13 +64,17 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **Pairs.** Two faces 40–700 mm apart, running together over half the shorter, with nothing scanned between them, are a
     wall: the longest together first. A face left alone is a wall seen from one side: as thick as the walls it meets,
     behind its face away from the room.
-  - **What is kept.** A wall stands over the storey's floor; one seen from one side is a metre long at least. Of two
+  - **What is kept.** A wall stands over the storey's floor, or beside it: its axis or a point just past either face lies
+    over the floor, as an outer wall's inner side does; one seen from one side is a metre long at least. Of two
     overlapping walls, the one seen from both sides, then the one with more points, is kept.
   - **Ends.** Each end is joined to the axis of the wall it runs into.
-  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 75 walls in
-    11 s, 38 of them seen from both sides. Most exterior walls and partitions are right. Still wrong: a few exterior walls
-    with windows all along them are missing or seen from one side, and a few walls come out too thick where a face of
-    furniture paired with a wall's.
+  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 83 walls in
+    about 12 s, 41 of them seen from both sides. The exterior walls and partitions are right. Still to drop in review: kerbs,
+    fences and benches outside along the south side, and a few walls too thick where a face of furniture paired with a
+    wall's. `dropped` lists what was left out and why, for tuning.
+- **`scan_accept {levels?, walls?, level?, height?}`.** Builds what a review kept, without reading the scan again: a level at
+  each elevation where none stands, and each wall (`from`, `to`, `thickness`) on `level`, `height` tall, of a wall type as
+  thick, all in one step. The desktop's window builds through it.
 - **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
 - **`scan_openings {cloud, walls?, apply?}`.**
   - Rasters each wall's face from the points near it and finds gaps.
@@ -140,6 +145,25 @@ Floors and ceilings → Openings**. Openings need the walls accepted first.
 
 Everything the panel does is a command (`scan_*`, `option`, `modify`), so it is tested with egui_kittest like the rest, and an
 agent can drive the same flow.
+
+### The desktop today
+
+Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
+
+- **The scan** placed in the project, picked at the top, and two steps: **1 Storeys** and **2 Walls** (on a level picked).
+- **Find Storeys** and **Find Walls** read the scan on a thread of their own (`Session::propose_ahead`, which runs `scan_levels`
+  or `scan_walls` on a session of its own and never applies), with the stage, a bar and Cancel.
+- **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
+  thickness, faces and confidence, and its reasons under it.
+- **The plan** of the walls' level draws each proposal as thick as proposed: blue at least 0.8 sure, amber from 0.5, red under;
+  kept green, dropped faint grey, built faint green; the current one outlined and numbered. Picking a row, and each decision,
+  opens that plan and centres it on the current wall.
+- **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
+  Shift+A keeps every open one at least 0.8 sure. The same are buttons.
+- **Create N Levels / Create N Walls** builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
+  Walls are as tall as the storey's ceiling over its floor, as `scan_walls` measured it.
+
+Until proposals go into a design option, they live in the window: closing it forgets the ones not built.
 
 ## Where AI helps
 

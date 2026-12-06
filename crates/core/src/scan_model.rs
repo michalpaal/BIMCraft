@@ -388,6 +388,8 @@ pub struct WallFound {
     pub rms: f64,
     pub confidence: f64,
     pub reasons: Vec<&'static str>,
+    /// Why it was left out, if it was.
+    pub dropped: Option<&'static str>,
 }
 
 /// What `scan_walls` finds on a storey: its walls, the storey's base and the top of its walls (its ceiling, or a guess), the
@@ -395,6 +397,8 @@ pub struct WallFound {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {
     pub walls: Vec<WallFound>,
+    /// The walls left out, each with why: for a reviewer to bring back.
+    pub dropped: Vec<WallFound>,
     pub base: f64,
     pub top: f64,
     pub ceiling: bool,
@@ -707,11 +711,11 @@ fn guess_thickness(w: &Making, all: &[Making]) -> (f64, bool) {
     }
 }
 
-/// Which of `walls` stay: those `fits` takes, and of two whose bodies overlap (or lie within 30 mm of each other) along half the
+/// Why each of `walls` goes, or none for those that stay: what `fits` says against it, and of two whose bodies overlap (or lie within 30 mm of each other) along half the
 /// shorter's length, the one seen from both sides, then the one with more points on its faces. Walls don't pass through
 /// each other.
-fn kept(walls: &[Making], fits: impl Fn(&Making) -> bool) -> Vec<bool> {
-    let mut keep: Vec<bool> = walls.iter().map(&fits).collect();
+fn kept(walls: &[Making], fits: impl Fn(&Making) -> Option<&'static str>) -> Vec<Option<&'static str>> {
+    let mut keep: Vec<Option<&'static str>> = walls.iter().map(&fits).collect();
     let points = |w: &Making| w.faces.iter().map(|f| f.points).sum::<usize>();
     let mut order: Vec<usize> = (0..walls.len()).collect();
     order.sort_by(|&a, &b| {
@@ -719,12 +723,12 @@ fn kept(walls: &[Making], fits: impl Fn(&Making) -> bool) -> Vec<bool> {
         y.faces.len().cmp(&x.faces.len()).then(points(y).cmp(&points(x))).then(a.cmp(&b))
     });
     for (k, &i) in order.iter().enumerate() {
-        if !keep[i] {
+        if keep[i].is_some() {
             continue;
         }
         for &j in &order[k + 1..] {
             let (a, b) = (&walls[i], &walls[j]);
-            if !keep[j] || apart(a.angle, b.angle) > 3.0 {
+            if keep[j].is_some() || apart(a.angle, b.angle) > 3.0 {
                 continue;
             }
             let (ta, tb) = (a.thickness.unwrap_or(THICKNESS), b.thickness.unwrap_or(THICKNESS));
@@ -735,7 +739,7 @@ fn kept(walls: &[Making], fits: impl Fn(&Making) -> bool) -> Vec<bool> {
             let gap = (a.offset - ob).abs() - ta / 2.0 - tb / 2.0;
             let overlap = a.to.min(tob) - a.from.max(fb);
             if gap < 30.0 && overlap >= (b.to - b.from).min(a.to - a.from) / 2.0 {
-                keep[j] = false;
+                keep[j] = Some("overlaps a wall seen from more sides or with more points");
             }
         }
     }
@@ -852,20 +856,29 @@ pub fn walls(
             let inside = (0..=steps)
                 .filter(|k| {
                     let t = w.from + length * *k as f64 / steps as f64;
-                    let p = unplace([n[0] * w.offset + d[0] * t, n[1] * w.offset + d[1] * t]);
-                    cells.contains(&((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64))
+                    // On its axis, or on either side just past its faces: an outer wall stands beside the floor, not over it.
+                    let beside = w.thickness.unwrap_or(THICKNESS) / 2.0 + CELL / 2.0;
+                    [0.0, beside, -beside].iter().any(|o| {
+                        let p = unplace([n[0] * (w.offset + o) + d[0] * t, n[1] * (w.offset + o) + d[1] * t]);
+                        cells.contains(&((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64))
+                    })
                 })
                 .count();
             inside * 2 > steps
         });
-        length >= min_length && on_floor && (w.faces.len() > 1 || length >= 1000.0)
-    });
-    let mut out: Vec<WallFound> = Vec::new();
-    for ((w, met), keep) in making.iter().zip(sure_thickness).zip(keep) {
-        let length = w.to - w.from;
-        if !keep {
-            continue;
+        if length < min_length {
+            Some("shorter than asked")
+        } else if !on_floor {
+            Some("not over the storey's floor")
+        } else if w.faces.len() < 2 && length < 1000.0 {
+            Some("seen from one side and under a metre long")
+        } else {
+            None
         }
+    });
+    let (mut out, mut dropped): (Vec<WallFound>, Vec<WallFound>) = (Vec::new(), Vec::new());
+    for ((w, met), why) in making.iter().zip(sure_thickness).zip(keep) {
+        let length = w.to - w.from;
         let (n, d) = axes(w.angle);
         let at = |t: f64| [n[0] * w.offset + d[0] * t, n[1] * w.offset + d[1] * t];
         let points = w.faces.iter().map(|f| f.points).sum();
@@ -887,7 +900,7 @@ pub fn walls(
             confidence *= 0.8;
             reasons.push("its face is uneven");
         }
-        out.push(WallFound {
+        let found = WallFound {
             from: at(w.from),
             to: at(w.to),
             thickness: w.thickness.unwrap_or(THICKNESS),
@@ -896,10 +909,13 @@ pub fn walls(
             rms,
             confidence,
             reasons,
-        });
+            dropped: why,
+        };
+        if why.is_some() { dropped.push(found) } else { out.push(found) }
     }
     Ok(Walls {
         walls: out,
+        dropped,
         base,
         top,
         ceiling: ceiling.is_some(),

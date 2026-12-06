@@ -7492,6 +7492,7 @@ mod rooms;
 mod run_script_shortcut;
 mod scale;
 mod scope_boxes;
+mod scan;
 mod section_box;
 mod shape3d;
 mod sheets;

@@ -59,6 +59,7 @@ mod profile;
 mod publisher;
 mod railingtype;
 mod rehost;
+mod scan;
 mod stairgrips;
 mod stairtype;
 mod viewrange;
@@ -736,6 +737,7 @@ pub struct BimApp {
     pub system_title_bar: bool,
     /// Manage > Classification Manager, while it's open.
     classification: Option<classification::ClassificationManager>,
+    pub(crate) scan_to_model: Option<scan::ScanToModel>,
     /// The active view, which takes the tools: a tab of `views`, or one of `floating`.
     pub sheet: Sheet,
     pub tool: Tool,
@@ -2036,6 +2038,7 @@ impl BimApp {
             own_title_bar: false,
             system_title_bar: false,
             classification: None,
+            scan_to_model: None,
             sheet: first,
             tool: Tool::Modify,
             selection: Vec::new(),
@@ -6471,6 +6474,12 @@ impl BimApp {
                 self.cloud_dialog = true;
             }
             let tip = msg!(
+                "Scan to Model: a placed scan's storeys and walls found, proposed least sure first, kept or dropped one by one over the plan, and the kept ones built as levels and walls in one undo step"
+            );
+            if big_button(ui, Icon::PointCloud, "Scan to Model", self.scan_to_model.is_some(), tip).clicked() {
+                self.open_scan_to_model();
+            }
+            let tip = msg!(
                 "Link CAD: a DWG or DXF drawing shown in the plans of a level, read again from its file on Reload and when the project opens"
             );
             if big_button(ui, Icon::LinkCad, "Link CAD", self.cad_box.as_ref().is_some_and(|b| b.linked()), tip).clicked() {
@@ -8602,6 +8611,7 @@ impl BimApp {
         self.snaps_window(ctx);
         self.parameters_window(ctx);
         self.classification_window(ctx);
+        self.scan_to_model_window(ctx);
         self.new_schedule_window(ctx);
         self.new_takeoff_window(ctx);
         self.schedule_window(ctx);

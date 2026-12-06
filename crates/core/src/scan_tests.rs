@@ -332,3 +332,43 @@ fn scan_walls_proposes_each_wall_of_a_storey_with_its_thickness_and_leaves_the_c
         assert!(s.execute("scan_walls", &bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn scan_accept_builds_the_levels_and_walls_a_review_kept_without_reading_the_scan_again() {
+    let mut s = Session::new();
+    let before = s.model.elements.len();
+    let levels = s.model.levels().len();
+    let r = run(
+        &mut s,
+        "scan_accept",
+        json!({"levels": [0.0, 7300.0], "walls": [{"from": [0, 0], "to": [5000, 0], "thickness": 302}, {"from": [0, 0], "to": [0, 4000], "thickness": 148}], "height": 2650}),
+    );
+    let made: Vec<u64> = r["made"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    // A level at 7300 only: one already stands at 0.
+    assert_eq!(s.model.levels().len(), levels + 1);
+    assert!(crate::scan_model::level_at(&s.model, 7300.0).is_some());
+    let walls: Vec<_> = made
+        .iter()
+        .filter_map(|&id| match s.model.elements.get(id) {
+            Some(crate::model::Element::Wall(w)) => Some((s.model.thickness(w), w.height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(walls.len(), 2, "{r}");
+    assert!(walls.iter().any(|(t, _)| *t == 300.0) && walls.iter().any(|(t, _)| *t == 150.0), "{walls:?}");
+    assert!(walls.iter().all(|(_, h)| (*h - 2650.0).abs() < 1e-6), "{walls:?}");
+    // One step.
+    run(&mut s, "undo", json!({}));
+    assert_eq!(s.model.elements.len(), before);
+    for bad in [
+        json!({"levels": "x"}),
+        json!({"levels": [f64::MAX]}),
+        json!({"walls": [{"from": [0, 0], "to": [1000, 0]}]}),
+        json!({"walls": [{"from": [0, 0], "to": [1000, 0], "thickness": -1}]}),
+        json!({"walls": [{"from": [0], "to": [1000, 0], "thickness": 200}]}),
+        json!({"walls": [{"from": [0, 0], "to": [1000, 0], "thickness": 200}], "height": 0}),
+    ] {
+        assert!(s.execute("scan_accept", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(s.model.elements.len(), before);
+}

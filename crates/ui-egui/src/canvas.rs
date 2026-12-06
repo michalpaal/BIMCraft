@@ -3425,6 +3425,9 @@ impl BimApp {
             self.canvas.dwell.set(None);
             self.canvas.dwell_view.set(None);
         }
+        // Scan to Model's walls proposed, over the scan.
+        let origin = p.clip_rect().min;
+        self.paint_scan_proposals(&p, level, &|q: [f64; 2]| pos(origin, view.px(P2(q[0], q[1]))));
         // The Measure tool's ruler, as laid.
         if let (Tool::Measure(_), Some((a, b))) = (&self.tool, self.measured) {
             let scene = Scene { p: &p, m: &model, d: &d, place: d.place, level, key, v: &view };
