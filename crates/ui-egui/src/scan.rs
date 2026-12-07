@@ -148,6 +148,16 @@ impl ScanToModel {
         self.current = self.next(i).or(Some(i));
     }
 
+    /// Accept All: every open row kept; those dropped stay dropped.
+    pub(crate) fn accept_all(&mut self) {
+        let choices = self.choices();
+        for (i, c) in choices.iter().enumerate() {
+            if *c == Choice::Open {
+                self.set(i, Choice::Accept);
+            }
+        }
+    }
+
     /// Shift+A: every open row at least `SURE` kept.
     pub(crate) fn accept_sure(&mut self) {
         let sure: Vec<usize> = match self.step {
@@ -397,8 +407,8 @@ impl BimApp {
             .id(egui::Id::new("scan-to-model"))
             .open(&mut open)
             .resizable(true)
-            .default_size(vec2(560.0, 520.0))
-            .min_size(vec2(380.0, 260.0))
+            .default_width(560.0)
+            .min_size(vec2(380.0, 120.0))
             .show(ctx, |ui| {
                 let m = Arc::clone(&self.session.model);
                 let scans = clouds(&m);
@@ -492,6 +502,9 @@ impl BimApp {
                         if ui.button(t("Accept Sure (Shift+A)")).clicked() {
                             d.accept_sure();
                         }
+                        if ui.button(t("Accept All")).clicked() {
+                            d.accept_all();
+                        }
                     });
                     if d.step == Step::Storeys {
                         ui.checkbox(&mut d.replace_levels, t("Delete the other levels (those nothing stands on)"))
@@ -512,56 +525,59 @@ impl BimApp {
                     }
                     ui.separator();
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match d.step {
-                    Step::Storeys => {
-                        for (i, s) in d.storeys.iter().enumerate() {
-                            let text = format!(
-                                "{}  ·  {} {}  ·  {} m²  ·  {:.0}%{}",
-                                m.units.with_unit(s.elevation),
-                                t("height"),
-                                s.height.map_or_else(|| "?".to_string(), |h| m.units.with_unit(h)),
-                                s.area.round(),
-                                s.confidence * 100.0,
-                                if s.level.is_some() { format!("  ·  {}", t("a level stands there")) } else { String::new() },
-                            );
-                            let row = ui.horizontal(|ui| {
-                                ui.label(RichText::new(t(choice_word(s.choice))).color(ink(s.choice, s.confidence)).strong());
-                                ui.selectable_label(d.current == Some(i), text)
-                            });
-                            if row.inner.clicked() {
-                                d.current = Some(i);
-                            }
-                            if !s.reasons.is_empty() {
-                                ui.label(RichText::new(s.reasons.join("; ")).small().color(pal().muted));
-                            }
-                        }
-                    }
-                    Step::Walls => {
-                        for (i, w) in d.walls.iter().enumerate() {
-                            let text = format!(
-                                "#{}  {}  ·  {} {}  ·  {} {}  ·  {:.0}%",
-                                w.key,
-                                m.units.with_unit(w.length),
-                                t("thick"),
-                                m.units.with_unit(w.thickness),
-                                w.faces,
-                                t(if w.faces == 1 { msg!("face") } else { msg!("faces") }),
-                                w.confidence * 100.0,
-                            );
-                            let row = ui.horizontal(|ui| {
-                                ui.label(RichText::new(t(choice_word(w.choice))).color(ink(w.choice, w.confidence)).strong());
-                                ui.selectable_label(d.current == Some(i), text)
-                            });
-                            if row.inner.clicked() {
-                                d.current = Some(i);
-                                show = true;
-                            }
-                            if !w.reasons.is_empty() {
-                                ui.label(RichText::new(w.reasons.join("; ")).small().color(pal().muted));
+                egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ctx.content_rect().height() * 0.5).show(
+                    ui,
+                    |ui| match d.step {
+                        Step::Storeys => {
+                            for (i, s) in d.storeys.iter().enumerate() {
+                                let text = format!(
+                                    "{}  ·  {} {}  ·  {} m²  ·  {:.0}%{}",
+                                    m.units.with_unit(s.elevation),
+                                    t("height"),
+                                    s.height.map_or_else(|| "?".to_string(), |h| m.units.with_unit(h)),
+                                    s.area.round(),
+                                    s.confidence * 100.0,
+                                    if s.level.is_some() { format!("  ·  {}", t("a level stands there")) } else { String::new() },
+                                );
+                                let row = ui.horizontal(|ui| {
+                                    ui.label(RichText::new(t(choice_word(s.choice))).color(ink(s.choice, s.confidence)).strong());
+                                    ui.selectable_label(d.current == Some(i), text)
+                                });
+                                if row.inner.clicked() {
+                                    d.current = Some(i);
+                                }
+                                if !s.reasons.is_empty() {
+                                    ui.label(RichText::new(s.reasons.join("; ")).small().color(pal().muted));
+                                }
                             }
                         }
-                    }
-                });
+                        Step::Walls => {
+                            for (i, w) in d.walls.iter().enumerate() {
+                                let text = format!(
+                                    "#{}  {}  ·  {} {}  ·  {} {}  ·  {:.0}%",
+                                    w.key,
+                                    m.units.with_unit(w.length),
+                                    t("thick"),
+                                    m.units.with_unit(w.thickness),
+                                    w.faces,
+                                    t(if w.faces == 1 { msg!("face") } else { msg!("faces") }),
+                                    w.confidence * 100.0,
+                                );
+                                let row = ui.horizontal(|ui| {
+                                    ui.label(RichText::new(t(choice_word(w.choice))).color(ink(w.choice, w.confidence)).strong());
+                                    ui.selectable_label(d.current == Some(i), text)
+                                });
+                                if row.inner.clicked() {
+                                    d.current = Some(i);
+                                    show = true;
+                                }
+                                if !w.reasons.is_empty() {
+                                    ui.label(RichText::new(w.reasons.join("; ")).small().color(pal().muted));
+                                }
+                            }
+                        }
+                    },
+                );
                 if let Some((text, error)) = &d.message {
                     ui.label(if *error { RichText::new(text).color(pal().error) } else { RichText::new(text) });
                 }

@@ -75,6 +75,10 @@ fn scan_to_model_proposes_storeys_and_walls_and_builds_the_kept_ones_in_one_step
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.storeys.len(), 1, "{:?} {:?}", d.storeys, d.message);
     assert!(d.storeys[0].elevation.abs() < 20.0 && d.storeys[0].level.is_some(), "{:?}", d.storeys);
+    // A short list leaves the window as tall as it needs, not the screen's height.
+    let rect = h.ctx.memory(|m| m.area_rect(egui::Id::new("scan-to-model"))).expect("the window");
+    let screen = h.ctx.content_rect();
+    assert!(rect.height() < screen.height() * 0.6, "{rect:?} on {screen:?}");
     // Walls: the room's four, proposed; nothing built yet.
     press(&mut h, "2 Walls");
     let before = walls(&h);
@@ -89,9 +93,13 @@ fn scan_to_model_proposes_storeys_and_walls_and_builds_the_kept_ones_in_one_step
     press(&mut h, "Next (N)");
     press(&mut h, "Accept Sure (Shift+A)");
     let d = h.state().scan_to_model.as_ref().unwrap();
+    assert!(d.walls.iter().any(|w| w.choice == Choice::Accept), "{:?}", d.walls);
+    // Accept All keeps every one still open; the one dropped stays dropped.
+    press(&mut h, "Accept All");
+    let d = h.state().scan_to_model.as_ref().unwrap();
     let kept = d.walls.iter().filter(|w| w.choice == Choice::Accept).count();
     assert_eq!(d.walls.iter().filter(|w| w.choice == Choice::Reject).count(), 1, "{:?}", d.walls);
-    assert!(kept >= 1, "{:?}", d.walls);
+    assert_eq!(kept, 3, "{:?}", d.walls);
     press(&mut h, &format!("Create {kept} Walls"));
     assert_eq!(walls(&h), before + kept, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
     let d = h.state().scan_to_model.as_ref().unwrap();

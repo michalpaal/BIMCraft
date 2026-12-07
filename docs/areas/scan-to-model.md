@@ -167,7 +167,8 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   kept green, dropped faint grey, built faint green; the current one outlined and numbered. Picking a row, and each decision,
   opens that plan and centres it on the current wall.
 - **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
-  Shift+A keeps every open one at least 0.8 sure. The same are buttons.
+  Shift+A keeps every open one at least 0.8 sure, and Accept All every open one, those dropped staying dropped. The same
+  are buttons. The window is as tall as its list, which scrolls past half the screen.
 - **Delete the other levels**, a check box on the Storeys step, makes Create Levels replace the project's levels (but for
   those something stands on, said after); either way the levels are numbered from the lowest up.
 - **Create N Levels / Create N Walls** builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
