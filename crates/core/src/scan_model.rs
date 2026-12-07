@@ -82,6 +82,8 @@ pub struct Storey {
     pub reasons: Vec<&'static str>,
     /// The squares of plan its floor fills ([`CELL`] wide, the scan's own coordinates).
     pub cells: Vec<(i64, i64)>,
+    /// The squares its ceiling fills, as `cells`: the storey's inside where its floor lies lower or wasn't scanned.
+    pub covered: Vec<(i64, i64)>,
 }
 
 /// What `scan_levels` finds: the storeys, every level surface big enough, and the points it read.
@@ -335,7 +337,18 @@ fn storeys(found: &[Found]) -> Vec<Storey> {
             }
             let mut cells: Vec<(i64, i64)> = f.cells.iter().copied().collect();
             cells.sort_unstable();
-            Storey { elevation: f.surface.z, ceiling: ceiling.map(|c| c.surface.z), slab, area: f.surface.area, confidence, reasons, cells }
+            let mut covered: Vec<(i64, i64)> = ceiling.map(|c| c.cells.iter().copied().collect()).unwrap_or_default();
+            covered.sort_unstable();
+            Storey {
+                elevation: f.surface.z,
+                ceiling: ceiling.map(|c| c.surface.z),
+                slab,
+                area: f.surface.area,
+                confidence,
+                reasons,
+                cells,
+                covered,
+            }
         })
         .collect()
 }
@@ -1249,10 +1262,12 @@ pub fn walls(
     let storeys = levels(model, pc, SPACING, 10.0, progress)?.storeys;
     let storey = storeys.iter().find(|s| (s.elevation - base).abs() <= 300.0);
     let ceiling = storey.and_then(|s| s.ceiling);
-    // Where its floor was scanned, and a cell further round: a wall stands on its edge at most.
+    // Where its floor was scanned; and the storey's inside, where its floor or its ceiling was (a strip whose floor lies
+    // lower, or hidden, is under its ceiling still), and a cell further round: a wall stands on its edge at most.
     let scanned: Option<HashSet<(i64, i64)>> = storey.map(|s| s.cells.iter().copied().collect());
-    let floor: Option<HashSet<(i64, i64)>> =
-        storey.map(|s| s.cells.iter().flat_map(|&(x, y)| (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)))).collect());
+    let floor: Option<HashSet<(i64, i64)>> = storey.map(|s| {
+        s.cells.iter().chain(&s.covered).flat_map(|&(x, y)| (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)))).collect()
+    });
     let unplace = {
         let (sin, cos) = pc.angle.to_radians().sin_cos();
         let at = pc.at;

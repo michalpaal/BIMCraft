@@ -565,6 +565,34 @@ fn scan_walls_does_not_pair_a_face_that_stands_with_a_ceiling_s_step_beside_it()
     assert!(!walls.iter().any(|w| w.faces == 2 && (x(w) - 8150.0).abs() < 100.0), "{walls:#?}");
 }
 
+#[test]
+fn scan_walls_keeps_an_outer_wall_beside_a_strip_whose_floor_is_lower_under_the_storey_s_ceiling() {
+    // In the flat's east room, a partition 100 thick on x 8600, and east of it a strip as long as the room whose floor lies
+    // 400 lower, under the same ceiling: the east wall stands beside no floor of the storey's, but under its ceiling.
+    let mut f: Vec<Face> = flat()
+        .into_iter()
+        .filter(|f| !(f.o == [0.0, 0.0, 0.0] && f.v[2] == 0.0) && !((8500.0..=9100.0).contains(&f.o[0]) && f.o[1] == 7400.0))
+        .collect();
+    f.push(level(0.0, 0.0, 8550.0, 8000.0, 0.0));
+    f.push(level(8650.0, 0.0, 10000.0, 8000.0, -400.0));
+    f.push(wall(8550.0, 0.0, 8550.0, 8000.0, 0.0, 2700.0));
+    f.push(wall(8650.0, 0.0, 8650.0, 8000.0, -400.0, 2700.0));
+    f.push(wall(10000.0, 0.0, 10000.0, 8000.0, -400.0, 0.0));
+    let mut s = Session::new();
+    let pts = points(&f, 20.0);
+    let path = xyz("strip", "strip.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    let east = wall_along(&walls, [10150.0, -150.0], [10150.0, 8150.0], 60.0)
+        .unwrap_or_else(|| panic!("no east wall: {walls:#?}\ndropped: {:#}", r["dropped"]));
+    assert!((east.thickness - 300.0).abs() <= 20.0 && east.faces == 2, "{east:?}");
+    let partition = wall_along(&walls, [8600.0, 0.0], [8600.0, 8000.0], 200.0).unwrap_or_else(|| panic!("no partition: {walls:#?}"));
+    assert!((partition.thickness - 100.0).abs() <= 20.0, "{partition:?}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

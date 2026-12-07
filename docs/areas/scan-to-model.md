@@ -76,8 +76,10 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     - a face that runs on down past the floor (60–400 mm under it, along 30% of it at least) is an outer wall's outside:
       the room it was seen from is outdoors, the side the storey's floor is clearly not under;
     - else the side more was scanned on near it, the wall as thick as the walls it meets.
-  - **What is kept.** A wall stands over the storey's floor, or beside it: its axis or a point just past either face lies
-    over the floor, as an outer wall's inner side does; its ends off the floor are cut off (a face run on over a gap to a
+  - **What is kept.** A wall stands inside the storey, or beside it: its axis or a point just past either face lies over
+    the floor or under the storey's ceiling, as an outer wall's inner side does. The ceiling counts for a strip whose floor
+    lies lower or wasn't scanned (on the test scan, a strip 1.4 m wide along an outer wall, which was left out
+    before); its ends off the floor are cut off (a face run on over a gap to a
     post or a fence outdoors). One seen from one side is a metre long at least. Of two overlapping walls, the one seen from
     both sides, then the one with more points, is kept.
   - **On pillars.** Under the band, from 1.2 m (over planters, benches and parapets) to its foot, a wall stands on something
@@ -100,9 +102,8 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 61 walls in
     about 12 s, 46 of them seen from both sides, 24 less sure than 80%. Tuned by sections across each doubtful wall against
     the scan: the exterior walls and partitions are right, those seen from one side lie behind their faces, and none runs
-    out of the building. The shop fronts along the arcade are a thick wall with shop windows through it: in the band over
-    the doors only their lintel shows, so the wall proposed is the lintel's (about 370 mm, at the arcade's side), not the
-    masonry's whole thickness; reading the piers between the windows lower down is still to do. Still to judge in review: a few walls by a lowered ceiling's edge or a glazed partition, and a
+    out of the building. The shop fronts along the arcade are a wall about 360 mm thick with
+    windows high in it: the band runs through their frames, so it comes out less sure (something scanned in it). Still to judge in review: a few walls by a lowered ceiling's edge or a glazed partition, and a
     beam's piece in the arcade. `dropped` lists what was left out and why, for tuning.
 - **`scan_accept {levels?, replace_levels?, renumber?, walls?, level?, height?}`.** Builds what a review kept, without reading
   the scan again: a level at each elevation where none stands. With `replace_levels` the project's other levels go, but for
