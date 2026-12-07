@@ -468,7 +468,8 @@ pub static ALL: &[Command] = &[
         "scan_accept",
         ui_msg!("Accept Scan Proposals"),
         &[],
-        "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], level?, height?} \
+        "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
+         [x, y], width, depth?, angle?, round?}], level?, height?} \
          builds what a review of `scan_levels` and `scan_walls` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -476,7 +477,9 @@ pub static ALL: &[Command] = &[
          all the levels, a level the user named keeping its name. It builds \
          each wall on `level` (the lowest unless given), `height` mm tall (2700 by default; `scan_walls` replies it as \
          `top` less `base`), of a wall type as thick (rounded to 5 mm: one of the project's within 3 mm, or a new \
-         `Scan <thickness>`). Replies `made`, all in one step",
+         `Scan <thickness>`); and each column there, `width` along `angle` degrees by `depth`, or round `width` across, of a \
+         column type as wide (rounded to 5 mm: one of the project's within 3 mm, or a new `Scan <width> x <depth>` or \
+         `Scan Ø<width>`). Replies `made`, all in one step",
         scan_accept,
     ),
     edit(
@@ -491,9 +494,12 @@ pub static ALL: &[Command] = &[
          and `to`, its `length`, `thickness`, `faces` (2, or 1: seen from one side, its thickness taken from the walls it meets \
          or guessed), the `points` on its faces, `rms` (how far they stray, mm), a `confidence` from 0 to 1 and the `reasons` \
          it isn't more, and `open`, the share of its length it stands on nothing under the band (over pillars); `base`, `top` (the ceiling, or a guess when `ceiling` is false), `band` and `directions` (degrees \
-         from east, of the walls' faces' normals); `dropped`, the walls it left out, each with `why`. It changes nothing unless `apply` is true (every wall) or a list of keys: \
-         then each becomes a wall from the level to the top, of a type as thick (one of the project's within 3 mm, or a new \
-         `Scan <thickness>`), listed in `made`, all in one step",
+         from east, of the walls' faces' normals); `dropped`, the walls it left out, each with `why`; and `columns`, those standing \
+         free (both under the band and in it, as small as columns are, seen on two sides at least, in no wall), each with its \
+         `key` (after the walls'), its middle `at`, `width` along `angle` degrees and `depth`, whether `round` (then `width` \
+         across), `points`, `confidence` and `reasons`. It changes nothing unless `apply` is true (every wall and column) or a \
+         list of keys: then each becomes a wall from the level to the top, of a type as thick (one of the project's within 3 \
+         mm, or a new `Scan <thickness>`), or a column as tall, listed in `made`, all in one step",
         scan_walls,
     ),
     edit_files(
@@ -12101,20 +12107,37 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
             "open": (w.open * 100.0).round() / 100.0,
             "why": w.dropped,
         })).collect::<Vec<Value>>(),
+        "columns": found.columns.iter().enumerate().map(|(i, k)| json!({
+            "key": found.walls.len() + i + 1,
+            "at": [round(k.at[0]), round(k.at[1])],
+            "width": round(k.width),
+            "depth": round(k.depth),
+            "angle": (k.angle * 100.0).round() / 100.0,
+            "round": k.round,
+            "points": k.points,
+            "confidence": (k.confidence * 100.0).round() / 100.0,
+            "reasons": k.reasons,
+        })).collect::<Vec<Value>>(),
     });
     if let Some(keys) = apply {
+        let most = found.walls.len() + found.columns.len();
         if let Some(keys) = &keys
-            && let Some(k) = keys.iter().find(|k| **k == 0 || **k as usize > found.walls.len())
+            && let Some(k) = keys.iter().find(|k| **k == 0 || **k as usize > most)
         {
-            return Err(bad(c, format!("`apply`: {k} is no wall's key (1 to {})", found.walls.len())));
+            return Err(bad(c, format!("`apply`: {k} is no wall's or column's key (1 to {most})")));
         }
         let height = (found.top - found.base).max(100.0);
         let mut made = Vec::new();
+        let wanted = |i: usize| keys.as_ref().is_none_or(|k| k.contains(&(i as u64 + 1)));
         for (i, w) in found.walls.iter().enumerate() {
-            if keys.as_ref().is_some_and(|k| !k.contains(&(i as u64 + 1))) {
-                continue;
+            if wanted(i) {
+                made.extend(scan_wall(s, w.from, w.to, w.thickness, level_id, height)?);
             }
-            made.extend(scan_wall(s, w.from, w.to, w.thickness, level_id, height)?);
+        }
+        for (i, k) in found.columns.iter().enumerate() {
+            if wanted(found.walls.len() + i) {
+                made.push(scan_column(s, k.at, (k.width, k.depth), k.angle, k.round, level_id, height)?);
+            }
         }
         out["made"] = json!(made);
     }
@@ -12135,6 +12158,27 @@ fn scan_wall(s: &mut Session, from: [f64; 2], to: [f64; 2], thickness: f64, leve
     };
     let r = wall(s, &json!({"points": [from, to], "type": name, "level": level, "height": height}))?;
     Ok(r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect())
+}
+
+/// A column a scan showed, at `at` on `level` and `height` tall, `size` (width along `angle` degrees, depth) or round, of a
+/// column type as wide (rounded to 5 mm): one of the project's within 3 mm, or a new `Scan <width> x <depth>` or
+/// `Scan Ø<width>`. Its id.
+fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, round: bool, level: u64, height: f64) -> Result<u64, String> {
+    let five = |v: f64| (v / 5.0).round() * 5.0;
+    let (width, depth) = if round { (five(size.0), five(size.0)) } else { (five(size.0), five(size.1)) };
+    let near = |t: &crate::model::ColumnType| {
+        t.round == round && t.profile.is_none() && (t.width - width).abs() <= 3.0 && (round || (t.depth - depth).abs() <= 3.0)
+    };
+    let name = match s.model.types.column.iter().find(|(_, t)| near(t)) {
+        Some((name, _)) => name.clone(),
+        None => {
+            let name = if round { format!("Scan Ø{width}") } else { format!("Scan {width} x {depth}") };
+            edit_type(s, &json!({"category": "column", "name": name, "width": width, "depth": depth, "round": round}))?;
+            name
+        }
+    };
+    let r = column(s, &json!({"at": at, "type": name, "angle": angle, "level": level, "height": height}))?;
+    r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
 }
 
 /// What a review of `scan_levels` and `scan_walls` kept, built without reading the scan again: a level at each of `levels`'
@@ -12259,6 +12303,46 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
                 .filter(|t| t.is_finite() && (10.0..=3000.0).contains(t))
                 .ok_or_else(|| bad(c, format!("a wall's `thickness` is 10 to 3000 mm, got {w}")))?;
             made.extend(scan_wall(s, from, to, thickness, level_id, height)?);
+        }
+    }
+    let columns = match p.get("columns") {
+        v if absent(v) => Vec::new(),
+        Some(Value::Array(v)) if v.len() <= 10_000 => v.clone(),
+        Some(v) => return Err(bad(c, format!("`columns` is a list of {{at, width, depth?, angle?, round?}}, at most 10000, got {v}"))),
+        None => Vec::new(),
+    };
+    if !columns.is_empty() {
+        let level = level_param(c, &s.model, p, "level")?;
+        let level_id = s.model.elements.id(level).ok_or_else(|| bad(c, "no such level"))?;
+        let height = within(c, p, "height", 2700.0, 100.0, 100_000.0)?;
+        for k in &columns {
+            let at = match k.get("at").and_then(Value::as_array).map(Vec::as_slice) {
+                Some([x, y]) => match (x.as_f64(), y.as_f64()) {
+                    (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x.abs() <= MAX_COORD && y.abs() <= MAX_COORD => [x, y],
+                    _ => return Err(bad(c, format!("`at` of a column is [x, y] mm, got {k}"))),
+                },
+                _ => return Err(bad(c, format!("each column is {{at: [x, y], width, depth?, angle?, round?}}, got {k}"))),
+            };
+            let size = |key: &str| k.get(key).and_then(Value::as_f64).filter(|v| v.is_finite() && (10.0..=10_000.0).contains(v));
+            let width = size("width").ok_or_else(|| bad(c, format!("a column's `width` is 10 to 10000 mm, got {k}")))?;
+            let depth = match k.get("depth") {
+                v if absent(v) => width,
+                _ => size("depth").ok_or_else(|| bad(c, format!("a column's `depth` is 10 to 10000 mm, got {k}")))?,
+            };
+            let angle = match k.get("angle") {
+                v if absent(v) => 0.0,
+                Some(v) => v
+                    .as_f64()
+                    .filter(|a| a.is_finite() && a.abs() <= 360.0)
+                    .ok_or_else(|| bad(c, format!("a column's `angle` is degrees, got {k}")))?,
+                None => 0.0,
+            };
+            let round = match k.get("round") {
+                v if absent(v) => false,
+                Some(v) => v.as_bool().ok_or_else(|| bad(c, format!("a column's `round` is true or false, got {k}")))?,
+                None => false,
+            };
+            made.push(scan_column(s, at, (width, depth), angle, round, level_id, height)?);
         }
     }
     let mut out = json!({"made": made});

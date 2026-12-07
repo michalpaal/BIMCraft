@@ -7,9 +7,14 @@ use crate::scan::Choice;
 /// A room scanned inside and out, in metres: its floor at 0 and its ceiling at 2.7 over 6 by 4 m, and its four walls 200 mm
 /// thick, each face seen.
 fn room() -> std::path::PathBuf {
+    room_of(false)
+}
+
+/// The room, with a column 300 square standing free in its middle when `column`, floor to ceiling.
+fn room_of(column: bool) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("bimcraft-ui-scan-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("room.xyz");
+    let path = dir.join(if column { "column.xyz" } else { "room.xyz" });
     let step = 0.05;
     let mut text = String::new();
     let mut put = |x: f64, y: f64, z: f64| text.push_str(&format!("{x:.3} {y:.3} {z:.3}\n"));
@@ -37,6 +42,18 @@ fn room() -> std::path::PathBuf {
                 let (x0, x1) = if lo < 0.0 { (-0.2, 6.2) } else { (0.0, 6.0) };
                 put(x0, y, z);
                 put(x1, y, z);
+            }
+        }
+    }
+    if column {
+        for k in 0..=n(0.0, 2.7) {
+            let z = f64::from(k) * step;
+            for i in 0..=n(2.85, 3.15) {
+                let a = 2.85 + f64::from(i) * step;
+                put(a, 1.85, z);
+                put(a, 2.15, z);
+                put(2.85, a - 1.0, z);
+                put(3.15, a - 1.0, z);
             }
         }
     }
@@ -107,4 +124,91 @@ fn scan_to_model_proposes_storeys_and_walls_and_builds_the_kept_ones_in_one_step
     // One undo step takes them all back.
     h.state_mut().run("undo", json!({}));
     assert_eq!(walls(&h), before);
+}
+
+/// Every line segment the last frame painted.
+fn painted_lines(h: &Harness<BimApp>) -> Vec<(egui::Pos2, egui::Pos2)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(egui::Pos2, egui::Pos2)>) {
+        match s {
+            egui::Shape::LineSegment { points, .. } => out.push((points[0], points[1])),
+            egui::Shape::Path(p) => {
+                out.extend(p.points.windows(2).map(|w| (w[0], w[1])));
+                if p.closed
+                    && let (Some(a), Some(b)) = (p.points.last(), p.points.first())
+                {
+                    out.push((*a, *b));
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+#[test]
+fn scan_to_model_shows_the_proposed_walls_in_the_3d_view_as_tall_as_they_would_be_built() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "2 Walls");
+    press(&mut h, "Find Walls");
+    wait(&mut h);
+    h.state_mut().open_sheet(Sheet::View3D);
+    for _ in 0..20 {
+        h.run();
+    }
+    assert_eq!(h.state().sheet, Sheet::View3D);
+    // The wall the keys act on stands in the view as a box from the floor to the height it would be built: each of its
+    // corners' upright edges is drawn where the camera puts it, and its key is written by it.
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    let w = d.walls[d.current.unwrap()].clone();
+    let height = d.height;
+    let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
+    let l = dx.hypot(dy);
+    let n = [-dy / l * w.thickness / 2.0, dx / l * w.thickness / 2.0];
+    let lines = painted_lines(&h);
+    for c in [w.from, w.to] {
+        for s in [1.0, -1.0] {
+            let (x, y) = (c[0] + s * n[0], c[1] + s * n[1]);
+            let (a, b) = (h.state().screen3([x, y, 0.0]), h.state().screen3([x, y, height]));
+            let near = |p: egui::Pos2, q: egui::Pos2| p.distance(q) <= 2.0;
+            assert!(
+                lines.iter().any(|(p, q)| (near(*p, a) && near(*q, b)) || (near(*p, b) && near(*q, a))),
+                "no upright edge at ({x:.0}, {y:.0}): {a:?}–{b:?}"
+            );
+        }
+    }
+    assert!(painted_text(&h).contains(&format!("#{}", w.key)), "{:?}", painted_text(&h));
+    // Going to the next one keeps the 3D view.
+    press(&mut h, "Next (N)");
+    assert_eq!(h.state().sheet, Sheet::View3D);
+}
+
+#[test]
+fn scan_to_model_lists_a_column_among_the_walls_and_builds_it_with_them() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room_of(true), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "2 Walls");
+    press(&mut h, "Find Walls");
+    wait(&mut h);
+    // The four walls and the column, in one list.
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.walls.len(), 5, "{:?} {:?}", d.walls, d.message);
+    let column = d.walls.iter().find(|w| w.column.is_some()).unwrap_or_else(|| panic!("no column: {:?}", d.walls));
+    assert!((column.length - 300.0).abs() <= 30.0 && (column.thickness - 300.0).abs() <= 30.0, "{column:?}");
+    assert!(h.query_all_by_label_contains("Column").next().is_some(), "the row says what it is");
+    let before = walls(&h);
+    press(&mut h, "Accept All");
+    press(&mut h, "Create 5 Walls and Columns");
+    let columns = h.state().session.model.elements.iter().filter(|(_, e)| matches!(e, Element::Column(_))).count();
+    assert_eq!(columns, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+    assert_eq!(walls(&h), before + 4);
 }

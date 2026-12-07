@@ -420,6 +420,13 @@ fn scan_walls_leaves_out_a_beam_on_pillars_which_stands_on_nothing_between_them(
     // Said why.
     let dropped = r["dropped"].as_array().unwrap();
     assert!(dropped.iter().any(|w| w["why"].as_str().is_some_and(|y| y.contains("pillars"))), "{dropped:#?}");
+    // The pillars themselves are columns, 400 square, under the beam.
+    let columns = columns_of(&r);
+    assert_eq!(columns.len(), 4, "{columns:?}");
+    for y in [0.0, 2600.0, 5200.0, 7600.0] {
+        let c = columns.iter().find(|c| (c.0[0] - 13000.0).abs() <= 40.0 && (c.0[1] - y - 200.0).abs() <= 40.0);
+        assert!(c.is_some_and(|c| !c.3 && (c.1 - 400.0).abs() <= 30.0 && (c.2 - 400.0).abs() <= 30.0), "{y}: {columns:?}");
+    }
 }
 
 /// The flat with its north wall scanned from outside only on the ground floor: its outer face runs on down to the ground,
@@ -460,6 +467,84 @@ fn scan_walls_puts_a_wall_seen_from_outside_only_behind_its_face_and_stops_a_wal
         .find(|w| (w.from[0] - 6000.0).abs() < 100.0 && (w.to[0] - 6000.0).abs() < 100.0)
         .unwrap_or_else(|| panic!("no partition: {walls:#?}"));
     assert!(partition.from[1].max(partition.to[1]) <= 8800.0, "{partition:?}");
+}
+
+/// The flat with two columns in its ground floor, floor to ceiling: a round one 300 across at (3000, 6000), as 24 flat
+/// facets, and a square one 300 wide at (8000, 2000).
+fn columned() -> Vec<Face> {
+    let mut f = flat();
+    let (c, r) = ([3000.0, 6000.0], 150.0);
+    for i in 0..24 {
+        let (a, b) = (f64::from(i) * 15.0_f64.to_radians(), f64::from(i + 1) * 15.0_f64.to_radians());
+        f.push(wall(c[0] + r * a.cos(), c[1] + r * a.sin(), c[0] + r * b.cos(), c[1] + r * b.sin(), 0.0, 2700.0));
+    }
+    let (x0, y0, x1, y1) = (7850.0, 1850.0, 8150.0, 2150.0);
+    f.push(wall(x0, y0, x1, y0, 0.0, 2700.0));
+    f.push(wall(x1, y0, x1, y1, 0.0, 2700.0));
+    f.push(wall(x1, y1, x0, y1, 0.0, 2700.0));
+    f.push(wall(x0, y1, x0, y0, 0.0, 2700.0));
+    f
+}
+
+/// The columns `scan_walls` proposed: where, how wide and deep, and whether round.
+fn columns_of(r: &Value) -> Vec<([f64; 2], f64, f64, bool)> {
+    r["columns"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no columns: {r}"))
+        .iter()
+        .map(|c| {
+            let at = [c["at"][0].as_f64().unwrap(), c["at"][1].as_f64().unwrap()];
+            (at, c["width"].as_f64().unwrap(), c["depth"].as_f64().unwrap(), c["round"].as_bool().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn scan_walls_proposes_the_columns_standing_free_round_or_square_and_scan_accept_builds_them() {
+    let mut s = Session::new();
+    let pts = points(&columned(), 20.0);
+    let path = xyz("columned", "columned.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let columns = columns_of(&r);
+    // The two columns, and nothing else: not the cabinet, which stops short of the band over the doors, nor a wall's end.
+    assert_eq!(columns.len(), 2, "{columns:?}");
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= 40.0;
+    let round = columns.iter().find(|c| near(c.0, [3000.0, 6000.0])).unwrap_or_else(|| panic!("{columns:?}"));
+    assert!(round.3 && (round.1 - 300.0).abs() <= 30.0, "{round:?}");
+    let square = columns.iter().find(|c| near(c.0, [8000.0, 2000.0])).unwrap_or_else(|| panic!("{columns:?}"));
+    assert!(!square.3 && (square.1 - 300.0).abs() <= 30.0 && (square.2 - 300.0).abs() <= 30.0, "{square:?}");
+    // Their keys follow the walls'.
+    let keys: Vec<u64> =
+        r["walls"].as_array().unwrap().iter().chain(r["columns"].as_array().unwrap()).map(|w| w["key"].as_u64().unwrap()).collect();
+    assert_eq!(keys, (1..=keys.len() as u64).collect::<Vec<_>>());
+    // Built from a review, without the scan: a column type as wide (round or not), reused when there is one.
+    let before = s.model.elements.len();
+    let list: Vec<Value> = r["columns"].as_array().unwrap().clone();
+    let made = run(&mut s, "scan_accept", json!({"columns": list, "level": ground, "height": 2700}))["made"].as_array().unwrap().len();
+    assert_eq!(made, 2);
+    let built: Vec<(f64, bool)> = s
+        .model
+        .elements
+        .iter()
+        .filter_map(|(_, e)| match e {
+            crate::model::Element::Column(c) => s.model.types.column.get(&c.type_name).map(|t| (t.width, t.round)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(built.len(), 2, "{built:?}");
+    assert!(built.iter().any(|(w, r)| *r && (w - 300.0).abs() <= 30.0) && built.iter().any(|(_, r)| !*r), "{built:?}");
+    run(&mut s, "undo", json!({}));
+    assert_eq!(s.model.elements.len(), before);
+    for bad in [
+        json!({"columns": [{"at": [0, 0], "width": -5, "depth": 300}], "level": ground}),
+        json!({"columns": [{"at": [0], "width": 300, "depth": 300}], "level": ground}),
+        json!({"columns": "x", "level": ground}),
+    ] {
+        assert!(s.execute("scan_accept", &bad).is_err(), "{bad}");
+    }
 }
 
 /// The levels' names, lowest first.

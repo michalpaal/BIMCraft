@@ -84,6 +84,16 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     a piece under a metre long is left out as a pillar, and one still open for over half its own length as a beam
     (`dropped`). Each wall's `open` says how much of it stands on nothing.
   - **Ends.** Each end is joined to the axis of the wall it runs into.
+  - **Columns.** What stands both under the band (from 1.2 m) and in it, in cells of 50 mm, gathered where they lie within
+    two cells, is a column when it stands on the floor too (half its cells seen 300–700 mm over the level, so a lamp or a sign
+    hanging into the band is not one), is 150–1500 mm each way, at most three times longer than wide, seen on two sides at least
+    (a third of each side, or of a round one's eighths), over the floor and in no proposed wall (a pier or a wall's end is
+    the wall's). It is measured square to the walls' first direction, and round when a circle round its middle fits its points
+    closer than half as far as the rectangle's sides do. Seen on fewer than all sides, it is less sure: its size is what was
+    seen. A cabinet stops short of the band; the arcade's pillars, which the beam over them leaves out as walls, come back
+    as columns. On the test scan's ground floor it finds four: two of the arcade's pillars, a post on the street and one by a
+    stool, the last two for review to drop. `scan_accept {columns}` builds each of a column type as wide (`Scan 400 x 400`, `Scan Ø300`, or one of the
+    project's within 3 mm).
   - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 61 walls in
     about 12 s, 46 of them seen from both sides, 24 less sure than 80%. Tuned by sections across each doubtful wall against
     the scan: the exterior walls and partitions are right, those seen from one side lie behind their faces, and none runs
@@ -174,16 +184,20 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
 - **Find Storeys** and **Find Walls** read the scan on a thread of their own (`Session::propose_ahead`, which runs `scan_levels`
   or `scan_walls` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
-  thickness, faces and confidence, and its reasons under it.
-- **The plan** of the walls' level draws each proposal as thick as proposed: blue at least 0.8 sure, amber from 0.5, red under;
-  kept green, dropped faint grey, built faint green; the current one outlined and numbered. Picking a row, and each decision,
-  opens that plan and centres it on the current wall.
+  thickness, faces and confidence, and its reasons under it. The Walls step lists the columns `scan_walls` found among the
+  walls, each row saying Column with its size (or Ø across), kept and built as the walls are.
+- **The plan** of the walls' level draws each proposal as thick as proposed (a column as its rectangle or its circle): blue at
+  least 0.8 sure, amber from 0.5, red under; kept green, dropped faint grey, built faint green; the current one outlined and
+  numbered. Picking a row, and each decision, opens that plan and centres it on the current wall.
+- **The 3D view** draws them too, over its picture: each a translucent box (a round column a sixteen-sided prism) from the
+  level up to the height it would be built, coloured as on the plan, the current one in the accent and numbered. While the 3D
+  view is open, picking a row and each decision keep it and turn it about the current proposal, half way up it.
 - **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
   Shift+A keeps every open one at least 0.8 sure, and Accept All every open one, those dropped staying dropped. The same
   are buttons. The window is as tall as its list, which scrolls past half the screen.
 - **Delete the other levels**, a check box on the Storeys step, makes Create Levels replace the project's levels (but for
   those something stands on, said after); either way the levels are numbered from the lowest up.
-- **Create N Levels / Create N Walls** builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
+- **Create N Levels / Create N Walls** (or **Walls and Columns**, when a column was kept) builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
   Walls are as tall as the storey's ceiling over its floor, as `scan_walls` measured it.
 
 Until proposals go into a design option, they live in the window: closing it forgets the ones not built.

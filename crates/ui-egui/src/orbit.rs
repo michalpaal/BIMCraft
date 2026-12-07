@@ -2821,6 +2821,8 @@ impl BimApp {
                 room_solid(&p, solid, selected.contains(id), &|q: P3| on_screen(&cam, rect, ppp, q));
             }
         }
+        // Scan to Model's proposals, as they would be built.
+        BimApp::paint_scan_proposals_3d(self.scan_to_model.as_ref(), &model, &p, &|q: P3| on_screen(&cam, rect, ppp, q));
         // The selected level's grips, and its plane as the held one would leave it.
         if let Some((_, z, extent)) = level {
             let shown = if o.grip.is_some() { regripped.unwrap_or(extent) } else { extent };

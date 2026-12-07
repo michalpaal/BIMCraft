@@ -63,6 +63,17 @@ pub(crate) struct WallRow {
     pub(crate) confidence: f64,
     pub(crate) reasons: Vec<String>,
     pub(crate) choice: Choice,
+    /// A column standing free, not a wall: drawn from `from` to `to` (its width, along its angle) `thickness` deep, or round
+    /// `length` across.
+    pub(crate) column: Option<ColumnShape>,
+}
+
+/// What makes a proposed column, as `scan_accept` takes it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ColumnShape {
+    pub(crate) at: [f64; 2],
+    pub(crate) angle: f64,
+    pub(crate) round: bool,
 }
 
 /// A scan read on a thread of its own.
@@ -233,8 +244,27 @@ pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
             confidence: f(w, "confidence"),
             reasons: reasons(w),
             choice: Choice::Open,
+            column: None,
         })
         .collect();
+    // The columns, as walls their width long and their depth thick, along their angle.
+    rows.extend(r["columns"].as_array().into_iter().flatten().map(|k| {
+        let (at, width, angle) = (xy(k, "at"), f(k, "width"), f(k, "angle"));
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let half = [cos * width / 2.0, sin * width / 2.0];
+        WallRow {
+            key: k.get("key").and_then(Value::as_u64).unwrap_or(0),
+            from: [at[0] - half[0], at[1] - half[1]],
+            to: [at[0] + half[0], at[1] + half[1]],
+            length: width,
+            thickness: f(k, "depth"),
+            faces: 0,
+            confidence: f(k, "confidence"),
+            reasons: reasons(k),
+            choice: Choice::Open,
+            column: Some(ColumnShape { at, angle, round: k.get("round").and_then(Value::as_bool).unwrap_or(false) }),
+        }
+    }));
     rows.sort_by(|a, b| a.confidence.total_cmp(&b.confidence).then(b.length.total_cmp(&a.length)));
     rows
 }
@@ -345,13 +375,16 @@ impl BimApp {
                 json!({"levels": levels, "replace_levels": d.replace_levels})
             }
             Step::Walls => {
-                let walls: Vec<Value> = d
-                    .walls
-                    .iter()
-                    .filter(|w| w.choice == Choice::Accept)
-                    .map(|w| json!({"from": w.from, "to": w.to, "thickness": w.thickness}))
+                let kept = || d.walls.iter().filter(|w| w.choice == Choice::Accept);
+                let walls: Vec<Value> =
+                    kept().filter(|w| w.column.is_none()).map(|w| json!({"from": w.from, "to": w.to, "thickness": w.thickness})).collect();
+                let columns: Vec<Value> = kept()
+                    .filter_map(|w| {
+                        let k = w.column?;
+                        Some(json!({"at": k.at, "width": w.length, "depth": w.thickness, "angle": k.angle, "round": k.round}))
+                    })
                     .collect();
-                json!({"walls": walls, "level": d.walls_level, "height": d.height})
+                json!({"walls": walls, "columns": columns, "level": d.walls_level, "height": d.height})
             }
         };
         match self.exec("scan_accept", &params) {
@@ -388,6 +421,14 @@ impl BimApp {
     /// Shows the current wall: the plan of its level, centred on it.
     fn scan_show(&mut self, d: &ScanToModel) {
         let (Some(level), Some(w)) = (d.walls_level, d.current.and_then(|i| d.walls.get(i))) else { return };
+        // In the 3D view, it stays there and turns about the proposal, half way up it.
+        if self.sheet == Sheet::View3D {
+            if let Some(cam) = self.orbit.camera.as_mut() {
+                let z = self.session.model.elevation(level) + d.height / 2.0;
+                cam.target = [(w.from[0] + w.to[0]) / 2.0, (w.from[1] + w.to[1]) / 2.0, z];
+            }
+            return;
+        }
         if self.plan_level() != Some(level) {
             self.open_sheet(Sheet::Plan(level));
         }
@@ -510,8 +551,10 @@ impl BimApp {
                         ui.checkbox(&mut d.replace_levels, t("Delete the other levels (those nothing stands on)"))
                             .on_hover_text(t("Kept levels are numbered from the lowest up either way; a level you named keeps its name."));
                     }
+                    let columns = d.walls.iter().any(|w| w.column.is_some() && w.choice == Choice::Accept);
                     let words = match d.step {
                         Step::Storeys => msg!("Create {} Levels"),
+                        Step::Walls if columns => msg!("Create {} Walls and Columns"),
                         Step::Walls => msg!("Create {} Walls"),
                     };
                     if ui
@@ -553,16 +596,29 @@ impl BimApp {
                         }
                         Step::Walls => {
                             for (i, w) in d.walls.iter().enumerate() {
-                                let text = format!(
-                                    "#{}  {}  ·  {} {}  ·  {} {}  ·  {:.0}%",
-                                    w.key,
-                                    m.units.with_unit(w.length),
-                                    t("thick"),
-                                    m.units.with_unit(w.thickness),
-                                    w.faces,
-                                    t(if w.faces == 1 { msg!("face") } else { msg!("faces") }),
-                                    w.confidence * 100.0,
-                                );
+                                let text = match w.column {
+                                    Some(k) => format!(
+                                        "#{}  {} {}  ·  {:.0}%",
+                                        w.key,
+                                        t("Column"),
+                                        if k.round {
+                                            format!("Ø{}", m.units.with_unit(w.length))
+                                        } else {
+                                            format!("{} × {}", m.units.with_unit(w.length), m.units.with_unit(w.thickness))
+                                        },
+                                        w.confidence * 100.0,
+                                    ),
+                                    None => format!(
+                                        "#{}  {}  ·  {} {}  ·  {} {}  ·  {:.0}%",
+                                        w.key,
+                                        m.units.with_unit(w.length),
+                                        t("thick"),
+                                        m.units.with_unit(w.thickness),
+                                        w.faces,
+                                        t(if w.faces == 1 { msg!("face") } else { msg!("faces") }),
+                                        w.confidence * 100.0,
+                                    ),
+                                };
                                 let row = ui.horizontal(|ui| {
                                     ui.label(RichText::new(t(choice_word(w.choice))).color(ink(w.choice, w.confidence)).strong());
                                     ui.selectable_label(d.current == Some(i), text)
@@ -616,6 +672,79 @@ impl BimApp {
         }
     }
 
+    /// The walls proposed, in the 3D view through `screen`: each a box from its level to the height it would be built, as thick
+    /// as proposed, coloured as on the plan, the current one outlined in the accent and numbered.
+    pub(crate) fn paint_scan_proposals_3d(
+        d: Option<&ScanToModel>,
+        m: &bimcraft_core::model::Model,
+        p: &Painter,
+        screen: &dyn Fn([f64; 3]) -> egui::Pos2,
+    ) {
+        let Some(d) = d else { return };
+        let Some(level) = d.walls_level.filter(|_| d.step == Step::Walls) else { return };
+        let bottom = m.elevation(level);
+        let top = bottom + d.height;
+        for (i, w) in d.walls.iter().enumerate() {
+            let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
+            let l = dx.hypot(dy);
+            if l.is_nan() || l <= 0.0 {
+                continue;
+            }
+            let n = [-dy / l * w.thickness / 2.0, dx / l * w.thickness / 2.0];
+            // A round column as sixteen sides round its middle; anything else as its rectangle.
+            let plan: Vec<[f64; 2]> = match w.column.filter(|k| k.round) {
+                Some(k) => (0..16)
+                    .map(|i| {
+                        let a = f64::from(i) * std::f64::consts::TAU / 16.0;
+                        [k.at[0] + w.length / 2.0 * a.cos(), k.at[1] + w.length / 2.0 * a.sin()]
+                    })
+                    .collect(),
+                None => vec![
+                    [w.from[0] + n[0], w.from[1] + n[1]],
+                    [w.to[0] + n[0], w.to[1] + n[1]],
+                    [w.to[0] - n[0], w.to[1] - n[1]],
+                    [w.from[0] - n[0], w.from[1] - n[1]],
+                ],
+            };
+            let sides = plan.len();
+            let low: Vec<egui::Pos2> = plan.iter().map(|q| screen([q[0], q[1], bottom])).collect();
+            let high: Vec<egui::Pos2> = plan.iter().map(|q| screen([q[0], q[1], top])).collect();
+            if low.iter().chain(&high).any(|q| !q.is_finite()) {
+                continue;
+            }
+            let current = d.current == Some(i);
+            let colour = if current { pal().accent } else { ink(w.choice, w.confidence) };
+            let fill = colour.gamma_multiply(if current { 0.35 } else { 0.2 });
+            let mut mesh = egui::Mesh::default();
+            let mut quad = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, e: egui::Pos2| {
+                let k = mesh.vertices.len() as u32;
+                for q in [a, b, c, e] {
+                    mesh.colored_vertex(q, fill);
+                }
+                mesh.add_triangle(k, k + 1, k + 2);
+                mesh.add_triangle(k, k + 2, k + 3);
+            };
+            for j in 1..sides - 1 {
+                quad(high[0], high[j], high[j + 1], high[j + 1]);
+            }
+            for j in 0..sides {
+                let k = (j + 1) % sides;
+                quad(low[j], low[k], high[k], high[j]);
+            }
+            p.add(egui::Shape::mesh(mesh));
+            let edge = Stroke::new(if current { 2.0 } else { 1.0 }, colour);
+            p.add(egui::Shape::closed_line(low.clone(), edge));
+            p.add(egui::Shape::closed_line(high.clone(), edge));
+            for (a, b) in low.iter().zip(&high) {
+                p.line_segment([*a, *b], edge);
+            }
+            if current {
+                let at = screen([(w.from[0] + w.to[0]) / 2.0, (w.from[1] + w.to[1]) / 2.0, top]);
+                p.text(at - vec2(0.0, 10.0), Align2::CENTER_BOTTOM, format!("#{}", w.key), FontId::proportional(13.0), pal().accent);
+            }
+        }
+    }
+
     /// The walls proposed on `level`'s plan, over the scan: each as thick as proposed, coloured by what was said of it or how
     /// sure it is, the current one outlined and numbered.
     pub(crate) fn paint_scan_proposals(&self, p: &Painter, level: Id, screen: &dyn Fn([f64; 2]) -> egui::Pos2) {
@@ -628,6 +757,16 @@ impl BimApp {
             let k = if w.length > 0.0 { a.distance(b) / w.length as f32 } else { 0.0 };
             let width = (w.thickness as f32 * k).max(2.0);
             let colour = ink(w.choice, w.confidence);
+            if let Some(c) = w.column.filter(|c| c.round) {
+                let (at, r) = (screen(c.at), a.distance(b) / 2.0);
+                p.circle(at, r.max(2.0), colour.gamma_multiply(0.55), Stroke::new(1.0, colour));
+                if d.current == Some(i) {
+                    p.circle_stroke(at, r + 4.0, Stroke::new(2.0, pal().accent));
+                    let label = at + vec2(0.0, -(r + 14.0));
+                    p.text(label, Align2::CENTER_CENTER, format!("#{}", w.key), FontId::proportional(13.0), pal().accent);
+                }
+                continue;
+            }
             p.line_segment([a, b], Stroke::new(width, colour.gamma_multiply(0.55)));
             p.line_segment([a, b], Stroke::new(1.0, colour));
             if d.current == Some(i) {

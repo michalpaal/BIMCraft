@@ -393,6 +393,20 @@ const BELOW: (f64, f64) = (400.0, 60.0);
 const OUTER: f64 = 0.3;
 /// How finely (mm) a wall's length is checked for standing over its storey's floor.
 const TRIM: f64 = 250.0;
+/// The cells (mm) a column is looked for in.
+const COLUMN_CELL: f64 = 50.0;
+/// The most cells a column's points fill: past it, a wall's run, not looked at further.
+const COLUMN_CELLS: usize = 4000;
+/// The share of a column's cells also seen near the floor, from [`LOW`]: it stands on the floor, not hanging.
+const COLUMN_FOOT: f64 = 0.5;
+/// The fewest points under the band a column has.
+const COLUMN_POINTS: usize = 30;
+/// How wide and deep a column is (mm).
+const COLUMN: (f64, f64) = (150.0, 1500.0);
+/// How many times longer than wide a column is at most: longer, a piece of wall.
+const SLENDER: f64 = 3.0;
+/// How much closer a circle must fit a column's points than its rectangle's sides for it to be round.
+const ROUND: f64 = 0.5;
 /// How far a face must run beside another for it to be taken for its wall's other face, when they don't pair.
 const BESIDE: f64 = 300.0;
 /// How thick a wall may be, its two faces this far apart, mm.
@@ -422,11 +436,27 @@ pub struct WallFound {
     pub open: f64,
 }
 
+/// A column found standing free: its middle (mm, the model's plan), its width along `angle` (degrees from east) and its depth
+/// square to it, or round, `width` across; the points on it, how sure it is (0 to 1) and why not more.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnFound {
+    pub at: [f64; 2],
+    pub width: f64,
+    pub depth: f64,
+    pub angle: f64,
+    pub round: bool,
+    pub points: usize,
+    pub confidence: f64,
+    pub reasons: Vec<&'static str>,
+}
+
 /// What `scan_walls` finds on a storey: its walls, the storey's base and the top of its walls (its ceiling, or a guess), the
 /// band of heights they were looked for in (the model's), their directions (degrees from east) and the points read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {
     pub walls: Vec<WallFound>,
+    /// The columns standing free, round or square, from under the band over the doors up into it.
+    pub columns: Vec<ColumnFound>,
     /// The walls left out, each with why: for a reviewer to bring back.
     pub dropped: Vec<WallFound>,
     pub base: f64,
@@ -903,6 +933,167 @@ fn outdoors(w: &Making, below: &HashSet<(i64, i64)>, cells: &HashSet<(i64, i64)>
     }
 }
 
+/// The columns among the points `lower` (under the band over the doors, from [`FOOT`]) and `upper` (in it): the cells of
+/// [`COLUMN_CELL`] both hold, standing on the floor too (`foot`, the faces seen in [`LOW`]), gathered where they lie together, each a column when it is as small as columns are
+/// ([`COLUMN`]), not much longer than wide ([`SLENDER`]), seen on two sides at least, over the floor (`over_floor`) and in
+/// none of `walls`. Measured square to the walls' first direction `angle`; round when a circle fits its points better than
+/// a rectangle does.
+fn standing_free(
+    lower: &[[f64; 2]],
+    upper: &[[f64; 2]],
+    foot: &[[f64; 2]],
+    angle: f64,
+    walls: &[WallFound],
+    over_floor: &dyn Fn([f64; 2]) -> bool,
+) -> Vec<ColumnFound> {
+    let cell = |p: &[f64; 2]| ((p[0] / COLUMN_CELL).floor() as i64, (p[1] / COLUMN_CELL).floor() as i64);
+    let mut low: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+    for p in lower {
+        low.entry(cell(p)).or_default().push(*p);
+    }
+    let high: HashSet<(i64, i64)> = upper.iter().map(cell).collect();
+    let both: HashSet<(i64, i64)> = low.keys().filter(|c| high.contains(c)).copied().collect();
+    // Near the floor too: what hangs from the ceiling (a lamp, a sign) reaches the band but not down there.
+    let feet: HashSet<(i64, i64)> = foot.iter().map(cell).collect();
+    // Gathered where they lie within two cells of each other: a column's faces, seen round it.
+    let mut seen: HashSet<(i64, i64)> = HashSet::new();
+    let mut groups: Vec<Vec<(i64, i64)>> = Vec::new();
+    let mut start: Vec<&(i64, i64)> = both.iter().collect();
+    start.sort();
+    for &c in start {
+        if !seen.insert(c) {
+            continue;
+        }
+        let (mut group, mut todo) = (Vec::new(), vec![c]);
+        while let Some(c) = todo.pop() {
+            group.push(c);
+            if group.len() > COLUMN_CELLS {
+                break;
+            }
+            for i in -2..=2 {
+                for j in -2..=2 {
+                    let n = (c.0 + i, c.1 + j);
+                    if both.contains(&n) && seen.insert(n) {
+                        todo.push(n);
+                    }
+                }
+            }
+        }
+        if group.len() <= COLUMN_CELLS {
+            groups.push(group);
+        }
+    }
+    let (n, d) = axes(angle);
+    let mut out = Vec::new();
+    for group in groups {
+        let pts: Vec<[f64; 2]> = group.iter().filter_map(|c| low.get(c)).flatten().copied().collect();
+        if pts.len() < COLUMN_POINTS {
+            continue;
+        }
+        let standing = group.iter().filter(|c| (-1..=1).any(|i| (-1..=1).any(|j| feet.contains(&(c.0 + i, c.1 + j))))).count();
+        if (standing as f64) < COLUMN_FOOT * group.len() as f64 {
+            continue;
+        }
+        let (mut t0, mut t1, mut o0, mut o1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for p in &pts {
+            let (o, t) = (dot(*p, n), dot(*p, d));
+            (t0, t1, o0, o1) = (t0.min(t), t1.max(t), o0.min(o), o1.max(o));
+        }
+        let (width, depth) = (t1 - t0, o1 - o0);
+        if !(COLUMN.0..=COLUMN.1).contains(&width)
+            || !(COLUMN.0..=COLUMN.1).contains(&depth)
+            || width.max(depth) > SLENDER * width.min(depth)
+        {
+            continue;
+        }
+        let (tm, om) = ((t0 + t1) / 2.0, (o0 + o1) / 2.0);
+        let at = [n[0] * om + d[0] * tm, n[1] * om + d[1] * tm];
+        if !over_floor(at) {
+            continue;
+        }
+        // In a wall: a pier or a wall's end, not a column.
+        let reach = width.max(depth) / 2.0 + COLUMN_CELL;
+        let in_wall = walls.iter().any(|w| {
+            let l = (w.to[0] - w.from[0]).hypot(w.to[1] - w.from[1]);
+            if l <= 0.0 {
+                return false;
+            }
+            let u = [(w.to[0] - w.from[0]) / l, (w.to[1] - w.from[1]) / l];
+            let v = [at[0] - w.from[0], at[1] - w.from[1]];
+            let (along, across) = (dot(v, u), (v[0] * u[1] - v[1] * u[0]).abs());
+            along >= -reach && along <= l + reach && across <= w.thickness / 2.0 + reach
+        });
+        if in_wall {
+            continue;
+        }
+        // Round or square: which fits its points closer, a circle round its middle or the rectangle's sides.
+        let radii: Vec<f64> = pts.iter().map(|p| (p[0] - at[0]).hypot(p[1] - at[1])).collect();
+        let r = radii.iter().sum::<f64>() / radii.len() as f64;
+        let off_circle = (radii.iter().map(|q| (q - r).powi(2)).sum::<f64>() / radii.len() as f64).sqrt();
+        let off_sides = (pts
+            .iter()
+            .map(|p| {
+                let (o, t) = (dot(*p, n), dot(*p, d));
+                (o - o0).abs().min((o - o1).abs()).min((t - t0).abs()).min((t - t1).abs()).powi(2)
+            })
+            .sum::<f64>()
+            / pts.len() as f64)
+            .sqrt();
+        let round = off_circle < ROUND * off_sides;
+        // The sides seen: a rectangle's four, by a third of each at least; a round one's eighths.
+        let seen = if round {
+            let mut eighths = [false; 8];
+            for p in &pts {
+                let a = (p[1] - at[1]).atan2(p[0] - at[0]).to_degrees().rem_euclid(360.0);
+                eighths[((a / 45.0) as usize).min(7)] = true;
+            }
+            eighths.iter().filter(|e| **e).count() as f64 / 2.0
+        } else {
+            let side = |near: &dyn Fn(f64, f64) -> Option<f64>, from: f64, to: f64| {
+                let steps = ((to - from) / COLUMN_CELL).ceil().max(1.0) as usize;
+                let mut hit = vec![false; steps];
+                for p in &pts {
+                    let (o, t) = (dot(*p, n), dot(*p, d));
+                    if let Some(x) = near(o, t) {
+                        hit[(((x - from) / COLUMN_CELL) as usize).min(steps - 1)] = true;
+                    }
+                }
+                hit.iter().filter(|h| **h).count() * 3 >= steps
+            };
+            let band = 2.0 * FACE_BAND;
+            [
+                side(&|o, t| ((o - o0).abs() <= band).then_some(t), t0, t1),
+                side(&|o, t| ((o - o1).abs() <= band).then_some(t), t0, t1),
+                side(&|o, t| ((t - t0).abs() <= band).then_some(o), o0, o1),
+                side(&|o, t| ((t - t1).abs() <= band).then_some(o), o0, o1),
+            ]
+            .iter()
+            .filter(|s| **s)
+            .count() as f64
+        };
+        if seen < 2.0 {
+            continue;
+        }
+        let (mut confidence, mut reasons) = (1.0, Vec::new());
+        if seen < 4.0 {
+            confidence *= 0.7;
+            reasons.push("seen from some sides only: its size is what was seen");
+        }
+        out.push(ColumnFound {
+            at,
+            width: if round { 2.0 * r } else { width },
+            depth: if round { 2.0 * r } else { depth },
+            angle: d[1].atan2(d[0]).to_degrees(),
+            round,
+            points: pts.len(),
+            confidence,
+            reasons,
+        });
+    }
+    out.sort_by(|a, b| a.at[0].total_cmp(&b.at[0]).then(a.at[1].total_cmp(&b.at[1])));
+    out
+}
+
 /// Where the axes of `a` and `b` cross, as how far along each: none for walls near parallel.
 fn crossing(a: &Making, b: &Making) -> Option<(f64, f64)> {
     let ((na, da), (nb, db)) = (axes(a.angle), axes(b.angle));
@@ -1194,8 +1385,20 @@ pub fn walls(
         };
         if why.is_some() { dropped.push(found) } else { out.push(found) }
     }
+    // Columns: what stands both under the band and in it, small and on its own, over the floor and in no wall.
+    let lower: Vec<[f64; 2]> = under.values().flatten().copied().collect();
+    let columns = match dirs.first() {
+        Some(&angle) => standing_free(&lower, &all, &low.iter().map(|u| u.at).collect::<Vec<_>>(), angle, &out, &|p| {
+            floor.as_ref().is_none_or(|cells| {
+                let p = unplace(p);
+                cells.contains(&((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64))
+            })
+        }),
+        None => Vec::new(),
+    };
     Ok(Walls {
         walls: out,
+        columns,
         dropped,
         base,
         top,
