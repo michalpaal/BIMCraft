@@ -407,10 +407,15 @@ const COLUMN: (f64, f64) = (150.0, 1500.0);
 const SLENDER: f64 = 3.0;
 /// How much closer a circle must fit a column's points than its rectangle's sides for it to be round.
 const ROUND: f64 = 0.5;
+/// The share of a face's length under which it runs on down under its band at most to hang: a ceiling's step or a
+/// beam's side.
+const HANGING: f64 = 0.2;
 /// How far a face must run beside another for it to be taken for its wall's other face, when they don't pair.
 const BESIDE: f64 = 300.0;
 /// How thick a wall may be, its two faces this far apart, mm.
 const THICK: (f64, f64) = (40.0, 700.0);
+/// How thick an old wall's masonry may be (mm), its faces paired only with nothing scanned between them.
+const MASONRY: f64 = 1000.0;
 /// How far a wall's end may be from the wall it meets to be joined to it, beyond half their thicknesses, mm.
 const JOIN: f64 = 400.0;
 /// A wall seen from one side, meeting no wall to take its thickness from.
@@ -672,7 +677,9 @@ struct Making {
 
 /// Pairs the faces of one direction into walls: two facing each other a wall's thickness apart, over half the shorter's
 /// length, with nothing scanned between them; those running together longest first. Those left are walls seen from one side.
-fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
+fn pair(faces: &[Face], all: &[[f64; 2]], under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> Vec<Making> {
+    // How much of each face runs on down under the band: a ceiling's step or a beam's side hangs, a wall's face stands.
+    let down: Vec<Option<f64>> = faces.iter().map(|f| (!under.is_empty()).then(|| stands(f, under))).collect();
     let mut pairs: Vec<(f64, f64, usize, usize, bool)> = Vec::new();
     for i in 0..faces.len() {
         for j in i + 1..faces.len() {
@@ -680,18 +687,26 @@ fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
             let gap = (a.offset - b.offset).abs();
             let overlap = a.to.min(b.to) - a.from.max(b.from);
             let shorter = (a.to - a.from).min(b.to - b.from);
-            if !(THICK.0..=THICK.1).contains(&gap) || overlap < shorter / 2.0 {
+            if !(THICK.0..=MASONRY).contains(&gap) || overlap < shorter / 2.0 {
+                continue;
+            }
+            // One standing and one hanging: a wall's face and the edge of a ceiling or a beam beside it, not one wall.
+            if let (Some(x), Some(y)) = (down[i], down[j])
+                && x.min(y) < HANGING
+                && x.max(y) > OPEN_SHARE
+            {
                 continue;
             }
             // Something in it: a wall still, as thick as walls are and long, its window heads holding blinds' boxes.
             let clear = empty(a, b, faces, all);
-            if clear || (gap <= FULL_THICK && overlap >= FULL_LENGTH) {
+            if (clear && (gap <= THICK.1 || overlap >= FULL_LENGTH)) || (gap <= FULL_THICK && overlap >= FULL_LENGTH) {
                 pairs.push((overlap, gap, i, j, clear));
             }
         }
     }
-    // The longest together first: a wall's two faces run its whole length, a cupboard's front only its own.
-    pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3)));
+    // Then the longest together: a wall's two faces run its whole length, a cupboard's front only its own.
+    // Those with nothing between first: a facade's outer face pairs with the rooms' inner one, not its windows' frames.
+    pairs.sort_by(|x, y| y.4.cmp(&x.4).then(y.0.total_cmp(&x.0)).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3)));
     let mut used = vec![false; faces.len()];
     let mut out = Vec::new();
     for (_, gap, i, j, clear) in pairs {
@@ -747,6 +762,29 @@ fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
         });
     }
     out
+}
+
+/// The share of the face `f`'s length that runs on down under its band: steps of [`STEP`] with points of `under` (in a
+/// grid of [`STEP`] cells) on its line.
+fn stands(f: &Face, under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> f64 {
+    let (n, d) = axes(f.angle);
+    let steps = ((f.to - f.from) / STEP).ceil().max(1.0) as usize;
+    let on = (0..steps)
+        .filter(|&k| {
+            let (a, b) = (f.from + k as f64 * STEP, (f.from + (k + 1) as f64 * STEP).min(f.to));
+            let mid = (a + b) / 2.0;
+            let c = [n[0] * f.offset + d[0] * mid, n[1] * f.offset + d[1] * mid];
+            let (cx, cy) = ((c[0] / STEP).floor() as i64, (c[1] / STEP).floor() as i64);
+            (-1..=1).any(|i| {
+                (-1..=1).any(|j| {
+                    under.get(&(cx + i, cy + j)).is_some_and(|ps| {
+                        ps.iter().any(|p| (dot(*p, n) - f.offset).abs() <= 2.0 * FACE_BAND && (a..=b).contains(&dot(*p, d)))
+                    })
+                })
+            })
+        })
+        .count();
+    on as f64 / steps as f64
 }
 
 /// Of `w`, where it stands on something under its band, `under` (the points there, in a grid of
@@ -1263,7 +1301,7 @@ pub fn walls(
     let mut making: Vec<Making> = Vec::new();
     for &angle in &dirs {
         let found = faces(&up, &low, angle, spacing, min_length, band.1 - band.0);
-        making.extend(pair(&found, &all));
+        making.extend(pair(&found, &all, &under));
     }
     // A face seen from one side that runs on down past the floor is an outer wall's outside: the room it was scanned from
     // is outdoors, the side off the floor, and the wall lies behind it, over the floor.

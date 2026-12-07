@@ -64,6 +64,9 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **Pairs.** Two faces 40–700 mm apart, running together over half the shorter, with nothing scanned between them, are a
     wall: the longest together first. Something scanned between them still makes a wall when they are at most 450 mm apart
     and run together 1.5 m at least (a facade's window recesses hold blinds' boxes, frames and glass): less sure, with why.
+    With nothing between, old masonry up to 1 m thick pairs too, its faces together 1.5 m at least; pairs with nothing
+    between go first. Two faces don't pair when one runs on down under the band (along half of it) and the other hangs
+    (along a fifth at most): a wall's face, or a glazed front's, beside a lowered ceiling's step or a beam's side.
   - **Seen from one side.** A face left alone is a wall seen from one side, its body behind the face, away from the room
     it was scanned from. Which side that is, in order:
     - a parallel face 40–700 mm away, beside it for 300 mm at least with nothing between, is its other face, seen along
@@ -97,7 +100,9 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 61 walls in
     about 12 s, 46 of them seen from both sides, 24 less sure than 80%. Tuned by sections across each doubtful wall against
     the scan: the exterior walls and partitions are right, those seen from one side lie behind their faces, and none runs
-    out of the building. Still to judge in review: a few walls by a lowered ceiling's edge or a glazed partition, and a
+    out of the building. The shop fronts along the arcade are a thick wall with shop windows through it: in the band over
+    the doors only their lintel shows, so the wall proposed is the lintel's (about 370 mm, at the arcade's side), not the
+    masonry's whole thickness; reading the piers between the windows lower down is still to do. Still to judge in review: a few walls by a lowered ceiling's edge or a glazed partition, and a
     beam's piece in the arcade. `dropped` lists what was left out and why, for tuning.
 - **`scan_accept {levels?, replace_levels?, renumber?, walls?, level?, height?}`.** Builds what a review kept, without reading
   the scan again: a level at each elevation where none stands. With `replace_levels` the project's other levels go, but for

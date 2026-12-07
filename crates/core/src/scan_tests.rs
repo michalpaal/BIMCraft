@@ -547,6 +547,24 @@ fn scan_walls_proposes_the_columns_standing_free_round_or_square_and_scan_accept
     }
 }
 
+#[test]
+fn scan_walls_does_not_pair_a_face_that_stands_with_a_ceiling_s_step_beside_it() {
+    // In the flat's east room, a glazed front seen from one side, floor to ceiling on x 8000, and 300 mm east of it the
+    // edge of a ceiling lowered by 300, which hangs: together they are no wall 300 thick.
+    let mut f = flat();
+    f.push(wall(8000.0, 1000.0, 8000.0, 4000.0, 0.0, 2700.0));
+    f.push(wall(8300.0, 1000.0, 8300.0, 4000.0, 2400.0, 2700.0));
+    let mut s = Session::new();
+    let pts = points(&f, 20.0);
+    let path = xyz("step", "step.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let walls = proposed(&run(&mut s, "scan_walls", json!({"cloud": id, "level": ground})));
+    let x = |w: &Proposed| (w.from[0] + w.to[0]) / 2.0;
+    assert!(!walls.iter().any(|w| w.faces == 2 && (x(w) - 8150.0).abs() < 100.0), "{walls:#?}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();
