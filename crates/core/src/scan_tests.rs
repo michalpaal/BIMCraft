@@ -422,6 +422,46 @@ fn scan_walls_leaves_out_a_beam_on_pillars_which_stands_on_nothing_between_them(
     assert!(dropped.iter().any(|w| w["why"].as_str().is_some_and(|y| y.contains("pillars"))), "{dropped:#?}");
 }
 
+/// The flat with its north wall scanned from outside only on the ground floor: its outer face runs on down to the ground,
+/// 150 under the floor, and nothing of its inside was scanned. A post 150 square stands outdoors 1300 north of it, in the
+/// line of the partition on x 6000.
+fn outside_only() -> Vec<Face> {
+    let mut f: Vec<Face> = flat().into_iter().filter(|f| f.o != [0.0, 8000.0, 0.0]).collect();
+    f.push(wall(-300.0, 8300.0, 10300.0, 8300.0, -150.0, 5700.0));
+    let (y0, y1) = (9300.0, 9450.0);
+    f.push(wall(5925.0, y0, 5925.0, y1, -150.0, 2700.0));
+    f.push(wall(6075.0, y0, 6075.0, y1, -150.0, 2700.0));
+    f.push(wall(5925.0, y0, 6075.0, y0, -150.0, 2700.0));
+    f.push(wall(5925.0, y1, 6075.0, y1, -150.0, 2700.0));
+    f
+}
+
+#[test]
+fn scan_walls_puts_a_wall_seen_from_outside_only_behind_its_face_and_stops_a_wall_where_the_floor_does() {
+    let mut s = Session::new();
+    let pts = points(&outside_only(), 20.0);
+    let path = xyz("outside", "outside.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    // The north wall's outer face runs on down past the floor: the room it was seen from is outdoors, and the wall lies
+    // behind it, over the floor, not out on the ground.
+    let north = walls
+        .iter()
+        .find(|w| (w.from[1] - w.to[1]).abs() < 50.0 && w.from[1] > 7500.0)
+        .unwrap_or_else(|| panic!("no north wall: {walls:#?}"));
+    let y = (north.from[1] + north.to[1]) / 2.0;
+    assert!(north.faces == 1 && y < 8300.0 && y - north.thickness / 2.0 >= 7900.0, "{north:?}");
+    // The partition stops at the north wall: its faces' line runs on to the post outdoors, which stands off the floor.
+    let partition = walls
+        .iter()
+        .find(|w| (w.from[0] - 6000.0).abs() < 100.0 && (w.to[0] - 6000.0).abs() < 100.0)
+        .unwrap_or_else(|| panic!("no partition: {walls:#?}"));
+    assert!(partition.from[1].max(partition.to[1]) <= 8800.0, "{partition:?}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

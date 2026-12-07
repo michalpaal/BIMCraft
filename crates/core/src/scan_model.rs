@@ -369,15 +369,32 @@ const GAP: f64 = 300.0;
 const BRIDGE: f64 = 3000.0;
 /// Under a wall's band, from [`FOOT`] (mm over the level, over planters, benches and parapets) to the band's foot: a wall stands
 /// there but for its windows and doors. One open there for more than [`OPEN_SHARE`] of its length is a beam or a lintel on
-/// pillars or posts, cut where it is open for longer than [`OPEN`] (mm); [`STEP`] mm is how finely that is looked at.
+/// pillars or posts, cut where it is open for longer than [`OPEN`] (mm), or open almost all along ([`HANGS`]) nothing at all;
+/// [`STEP`] mm is how finely that is looked at.
 const FOOT: f64 = 1200.0;
 const OPEN: f64 = 1500.0;
 const OPEN_SHARE: f64 = 0.5;
 const STEP: f64 = 100.0;
-/// How near a wall what hides its foot may stand, mm: a cupboard against it, a table.
-const NEAR: f64 = 600.0;
+/// A step of a wall's inside with this many points scanned in it is filled; a wall's inside is filled over no more than
+/// [`FILLED_SHARE`] of its length (its windows' recesses).
+const FILLED: u32 = 3;
+const FILLED_SHARE: f64 = 0.3;
+/// Two faces this near (mm) and running together this long (mm) are a wall even with something between them.
+const FULL_THICK: f64 = 450.0;
+const FULL_LENGTH: f64 = 1500.0;
+/// A wall open under its band for more than this share of its length stands on nothing at all: a downstand beam's side or a
+/// lowered ceiling's edge, seen in the band as a face.
+const HANGS: f64 = 0.85;
 /// A piece cut so, shorter than this (mm), is a pillar or a post, not a wall.
 const PILLAR: f64 = 1000.0;
+/// Under the floor (mm, how far down) where an outer wall's face runs on to the ground.
+const BELOW: (f64, f64) = (400.0, 60.0);
+/// The share of a face that must run on down past the floor for it to be an outer wall's outside.
+const OUTER: f64 = 0.3;
+/// How finely (mm) a wall's length is checked for standing over its storey's floor.
+const TRIM: f64 = 250.0;
+/// How far a face must run beside another for it to be taken for its wall's other face, when they don't pair.
+const BESIDE: f64 = 300.0;
 /// How thick a wall may be, its two faces this far apart, mm.
 const THICK: (f64, f64) = (40.0, 700.0);
 /// How far a wall's end may be from the wall it meets to be joined to it, beyond half their thicknesses, mm.
@@ -617,20 +634,29 @@ struct Making {
     posts: bool,
     /// The share of its length it stands on nothing under its band, 0 to 1.
     open: f64,
+    /// Something was scanned in it, between its faces.
+    filled: bool,
+    /// Seen from one side, its thickness taken from a face beside it, its own other face seen along only part of it.
+    beside: bool,
 }
 
 /// Pairs the faces of one direction into walls: two facing each other a wall's thickness apart, over half the shorter's
 /// length, with nothing scanned between them; those running together longest first. Those left are walls seen from one side.
 fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
-    let mut pairs: Vec<(f64, f64, usize, usize)> = Vec::new();
+    let mut pairs: Vec<(f64, f64, usize, usize, bool)> = Vec::new();
     for i in 0..faces.len() {
         for j in i + 1..faces.len() {
             let (a, b) = (&faces[i], &faces[j]);
             let gap = (a.offset - b.offset).abs();
             let overlap = a.to.min(b.to) - a.from.max(b.from);
             let shorter = (a.to - a.from).min(b.to - b.from);
-            if (THICK.0..=THICK.1).contains(&gap) && overlap >= shorter / 2.0 && empty(a, b, all) {
-                pairs.push((overlap, gap, i, j));
+            if !(THICK.0..=THICK.1).contains(&gap) || overlap < shorter / 2.0 {
+                continue;
+            }
+            // Something in it: a wall still, as thick as walls are and long, its window heads holding blinds' boxes.
+            let clear = empty(a, b, faces, all);
+            if clear || (gap <= FULL_THICK && overlap >= FULL_LENGTH) {
+                pairs.push((overlap, gap, i, j, clear));
             }
         }
     }
@@ -638,7 +664,7 @@ fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
     pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3)));
     let mut used = vec![false; faces.len()];
     let mut out = Vec::new();
-    for (_, gap, i, j) in pairs {
+    for (_, gap, i, j, clear) in pairs {
         if used[i] || used[j] {
             continue;
         }
@@ -655,20 +681,39 @@ fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
             faces: vec![a.clone(), b.clone()],
             posts: false,
             open: 0.0,
+            filled: !clear,
+            beside: false,
         });
     }
     for (i, f) in faces.iter().enumerate().filter(|(i, _)| !used[*i]) {
-        let _ = i;
+        // A face parallel to it, as far as walls are thick, with nothing between where they run side by side: its wall's
+        // other face, seen along only part of it, so the wall lies between them and the room on the other side.
+        let behind = faces
+            .iter()
+            .enumerate()
+            .filter(|(j, g)| {
+                let gap = (g.offset - f.offset).abs();
+                *j != i && (THICK.0..=THICK.1).contains(&gap) && f.to.min(g.to) - f.from.max(g.from) >= BESIDE && empty(f, g, faces, all)
+            })
+            .min_by(|(_, x), (_, y)| (x.offset - f.offset).abs().total_cmp(&(y.offset - f.offset).abs()))
+            .map(|(_, g)| g.offset - f.offset)
+            .or_else(|| other_face(f, all));
+        let (room, offset, thickness) = match behind {
+            Some(gap) => (-gap.signum(), f.offset + gap / 2.0, Some(gap.abs())),
+            None => (room_side(f, all), f.offset, None),
+        };
         out.push(Making {
             angle: f.angle,
-            offset: f.offset,
+            offset,
             from: f.from,
             to: f.to,
-            thickness: None,
-            room: room_side(f, all),
+            thickness,
+            room,
             faces: vec![f.clone()],
             posts: false,
             open: 0.0,
+            filled: false,
+            beside: behind.is_some(),
         });
     }
     out
@@ -682,20 +727,20 @@ fn standing(w: &Making, under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> Vec<Makin
     let (n, d) = axes(w.angle);
     let length = w.to - w.from;
     let steps = (length / STEP).ceil().max(1.0) as usize;
-    // Seen from one side, furniture before it may hide it, where a pillar's gap shows nothing near: so anything near counts.
-    let half = t / 2.0 + FACE_BAND + if w.faces.len() < 2 { NEAR } else { 0.0 };
+    // Seen from both sides, anything in it; from one, only its face, as its thickness behind is a guess.
+    let (middle, half) = if w.faces.len() >= 2 { (w.offset, t / 2.0 + FACE_BAND) } else { (w.offset + w.room * t / 2.0, 2.0 * FACE_BAND) };
     let solid: Vec<bool> = (0..steps)
         .map(|k| {
             let (a, b) = (w.from + k as f64 * STEP, (w.from + (k + 1) as f64 * STEP).min(w.to));
             let mid = (a + b) / 2.0;
-            let c = [n[0] * w.offset + d[0] * mid, n[1] * w.offset + d[1] * mid];
+            let c = [n[0] * middle + d[0] * mid, n[1] * middle + d[1] * mid];
             let reach = ((half.max(STEP / 2.0)) / STEP).ceil() as i64 + 1;
             let (cx, cy) = ((c[0] / STEP).floor() as i64, (c[1] / STEP).floor() as i64);
             (-reach..=reach).any(|i| {
                 (-reach..=reach).any(|j| {
                     under.get(&(cx + i, cy + j)).is_some_and(|ps| {
                         ps.iter().any(|p| {
-                            let (across, along) = (dot(*p, n) - w.offset, dot(*p, d));
+                            let (across, along) = (dot(*p, n) - middle, dot(*p, d));
                             across.abs() <= half && along >= a && along <= b
                         })
                     })
@@ -704,7 +749,7 @@ fn standing(w: &Making, under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> Vec<Makin
         })
         .collect();
     let open = solid.iter().filter(|s| !**s).count() as f64 / steps as f64;
-    if open <= OPEN_SHARE {
+    if open <= OPEN_SHARE || open > HANGS {
         return vec![Making { open, ..w.clone() }];
     }
     // The stretches standing on something, joined over gaps no longer than `OPEN`.
@@ -730,19 +775,78 @@ fn standing(w: &Making, under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> Vec<Makin
             from: w.from + first as f64 * STEP,
             to: (w.from + (last + 1) as f64 * STEP).min(w.to),
             posts: true,
-            open,
+            // Its own share: a piece joined over gaps is a beam on posts when it is open for most of it.
+            open: solid[first..=last].iter().filter(|s| !**s).count() as f64 / (last + 1 - first) as f64,
             ..w.clone()
         })
         .collect()
 }
 
-/// Whether nothing was scanned between the faces `a` and `b`, where they overlap: a wall's inside.
-fn empty(a: &Face, b: &Face, all: &[[f64; 2]]) -> bool {
+/// Whether nothing was scanned between the faces `a` and `b`, where they overlap, over most of their length (a window's
+/// recess holds a blind's box), but for `faces` between them (a window's frame and glass): a wall's inside.
+fn empty(a: &Face, b: &Face, faces: &[Face], all: &[[f64; 2]]) -> bool {
     let (n, d) = axes(a.angle);
     let (lo, hi) = (a.offset.min(b.offset) + FACE_BAND, a.offset.max(b.offset) - FACE_BAND);
     let (from, to) = (a.from.max(b.from), a.to.min(b.to));
-    let inside = all.iter().filter(|p| (lo..=hi).contains(&dot(**p, n)) && (from..=to).contains(&dot(**p, d))).count();
-    inside as f64 <= 0.05 * a.points.min(b.points) as f64
+    if hi <= lo || to <= from {
+        return true;
+    }
+    // Faces between them, as they run: a window's frame and glass in the wall's thickness.
+    let within: Vec<&Face> = faces.iter().filter(|f| f.offset > lo && f.offset < hi && f.to > from && f.from < to).collect();
+    // In steps along it: a window's recess in it holds a blind's box or a curtain, the rest of it nothing.
+    let steps = ((to - from) / STEP).ceil().max(1.0) as usize;
+    let mut count = vec![0_u32; steps];
+    for p in all {
+        let (o, t) = (dot(*p, n), dot(*p, d));
+        if (lo..=hi).contains(&o)
+            && (from..=to).contains(&t)
+            && !within.iter().any(|f| (o - f.offset).abs() <= FACE_BAND && t >= f.from && t <= f.to)
+        {
+            let k = (((t - from) / STEP) as usize).min(steps - 1);
+            count[k] += 1;
+        }
+    }
+    let filled = count.iter().filter(|c| **c >= FILLED).count();
+    filled as f64 <= FILLED_SHARE * steps as f64
+}
+
+/// How far from the face `f`, along its normal (signed), its wall's other face is in the scan, when on one side only the
+/// points line up into a face as far as walls are thick (along a share [`OUTER`] of it at least), with nothing between: a
+/// wall's inside, which no scanner sees into. A room's side has things in it at any distance; a wall's, nothing, then a face.
+fn other_face(f: &Face, all: &[[f64; 2]]) -> Option<f64> {
+    let (n, d) = axes(f.angle);
+    let steps = ((f.to - f.from) / STEP).ceil().max(1.0) as usize;
+    // The points beside it, as (how far out, which step along).
+    let near: Vec<(f64, usize)> = all
+        .iter()
+        .filter_map(|p| {
+            let (o, t) = (dot(*p, n) - f.offset, dot(*p, d));
+            let k = ((t - f.from) / STEP).floor();
+            (k >= 0.0 && t <= f.to && o.abs() > FACE_BAND && o.abs() <= THICK.1 + FACE_BAND).then(|| (o, (k as usize).min(steps - 1)))
+        })
+        .collect();
+    let found = |side: f64| -> Option<f64> {
+        // Each step's nearest point on this side: a face lines them up; a room's things lie anywhere.
+        let mut first = vec![f64::INFINITY; steps];
+        for &(o, k) in near.iter().filter(|(o, _)| o.signum() == side) {
+            first[k] = first[k].min(o.abs());
+        }
+        let mut seen: Vec<f64> = first.iter().copied().filter(|o| o.is_finite()).collect();
+        if (seen.len() as f64) < OUTER * steps as f64 {
+            return None;
+        }
+        seen.sort_by(f64::total_cmp);
+        let gap = seen[seen.len() / 2];
+        // Most steps' nearest point at that distance: a face, and nothing before it.
+        let on = seen.iter().filter(|o| (**o - gap).abs() <= 2.0 * FACE_BAND).count();
+        let before = seen.iter().filter(|o| **o < gap - 2.0 * FACE_BAND).count();
+        ((THICK.0..=THICK.1).contains(&gap) && on as f64 >= OUTER * steps as f64 && before as f64 <= FILLED_SHARE * on as f64)
+            .then_some(side * gap)
+    };
+    match (found(1.0), found(-1.0)) {
+        (Some(g), None) | (None, Some(g)) => Some(g),
+        _ => None,
+    }
 }
 
 /// Which side of the face `f` the room is, +1 along its normal or -1: the side more was scanned on, near it.
@@ -761,6 +865,42 @@ fn room_side(f: &Face, all: &[[f64; 2]]) -> f64 {
         }
     }
     if plus >= minus { 1.0 } else { -1.0 }
+}
+
+/// Which side of the face of `w`, seen from one side, the outdoors is, when the face runs on down past the floor (`below`,
+/// what stands under it, in cells of [`STEP`]) along a share [`OUTER`] of it at least: the side the storey's floor (`cells`,
+/// of [`CELL`], as `unplace` puts a point among them) is clearly not under.
+fn outdoors(w: &Making, below: &HashSet<(i64, i64)>, cells: &HashSet<(i64, i64)>, unplace: &impl Fn([f64; 2]) -> [f64; 2]) -> Option<f64> {
+    let (n, d) = axes(w.angle);
+    let at = |o: f64, t: f64| [n[0] * (w.offset + o) + d[0] * t, n[1] * (w.offset + o) + d[1] * t];
+    let steps = ((w.to - w.from) / STEP).ceil().max(1.0) as usize;
+    let along = |k: usize| w.from + (k as f64 + 0.5) * STEP;
+    let down = (0..steps)
+        .filter(|&k| {
+            let p = at(0.0, along(k));
+            let (x, y) = ((p[0] / STEP).floor() as i64, (p[1] / STEP).floor() as i64);
+            (-1..=1).any(|i| (-1..=1).any(|j| below.contains(&(x + i, y + j))))
+        })
+        .count();
+    if (down as f64) < OUTER * steps as f64 {
+        return None;
+    }
+    let over = |side: f64| {
+        (0..steps)
+            .filter(|&k| {
+                let p = unplace(at(side * 1.5 * CELL, along(k)));
+                cells.contains(&((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64))
+            })
+            .count()
+    };
+    let (plus, minus) = (over(1.0), over(-1.0));
+    if plus >= 2 * minus.max(1) {
+        Some(-1.0)
+    } else if minus >= 2 * plus.max(1) {
+        Some(1.0)
+    } else {
+        None
+    }
 }
 
 /// Where the axes of `a` and `b` cross, as how far along each: none for walls near parallel.
@@ -880,7 +1020,8 @@ pub fn walls(
     let storeys = levels(model, pc, SPACING, 10.0, progress)?.storeys;
     let storey = storeys.iter().find(|s| (s.elevation - base).abs() <= 300.0);
     let ceiling = storey.and_then(|s| s.ceiling);
-    // Where its floor is, a cell further round: a wall stands on its edge at most.
+    // Where its floor was scanned, and a cell further round: a wall stands on its edge at most.
+    let scanned: Option<HashSet<(i64, i64)>> = storey.map(|s| s.cells.iter().copied().collect());
     let floor: Option<HashSet<(i64, i64)>> =
         storey.map(|s| s.cells.iter().flat_map(|&(x, y)| (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)))).collect());
     let unplace = {
@@ -918,6 +1059,12 @@ pub fn walls(
     } else {
         HashMap::new()
     };
+    // What stands just under the floor: an outer wall's face, which runs on down to the ground.
+    let below: HashSet<(i64, i64)> = uprights(model, pc, (base - BELOW.0, base - BELOW.1), spacing.max(SPACING), progress)?
+        .1
+        .iter()
+        .map(|p| ((p[0] / STEP).floor() as i64, (p[1] / STEP).floor() as i64))
+        .collect();
     if let Some(p) = progress {
         p.check()?;
     }
@@ -926,6 +1073,15 @@ pub fn walls(
     for &angle in &dirs {
         let found = faces(&up, &low, angle, spacing, min_length, band.1 - band.0);
         making.extend(pair(&found, &all));
+    }
+    // A face seen from one side that runs on down past the floor is an outer wall's outside: the room it was scanned from
+    // is outdoors, the side off the floor, and the wall lies behind it, over the floor.
+    if let Some(cells) = &scanned {
+        for w in making.iter_mut().filter(|w| w.thickness.is_none()) {
+            if let Some(room) = outdoors(w, &below, cells, &unplace) {
+                w.room = room;
+            }
+        }
     }
     // A wall seen from one side takes the thickness of those it meets, its axis behind its face, away from the room.
     let guessed: Vec<(f64, bool)> =
@@ -943,27 +1099,42 @@ pub fn walls(
     let (making, sure_thickness): (Vec<Making>, Vec<bool>) =
         making.iter().zip(sure_thickness).flat_map(|(w, sure)| standing(w, &under).into_iter().map(move |w| (w, sure))).unzip();
     let mut making = making;
+    // Whether `w` at `t` along it stands over the storey's floor: on its axis, or on either side just past its faces, as an
+    // outer wall stands beside the floor, not over it.
+    let over = |w: &Making, t: f64| {
+        floor.as_ref().is_none_or(|cells| {
+            let (n, d) = axes(w.angle);
+            let beside = w.thickness.unwrap_or(THICKNESS) / 2.0 + CELL / 2.0;
+            [0.0, beside, -beside].iter().any(|o| {
+                let p = unplace([n[0] * (w.offset + o) + d[0] * t, n[1] * (w.offset + o) + d[1] * t]);
+                cells.contains(&((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64))
+            })
+        })
+    };
+    // Its ends off the floor cut off: a face run on over a gap to something outdoors, a post or a fence.
+    for w in &mut making {
+        let steps = ((w.to - w.from) / TRIM).ceil().max(1.0) as usize;
+        let at = |k: usize| w.from + (w.to - w.from) * k as f64 / steps as f64;
+        let inside: Vec<usize> = (0..=steps).filter(|&k| over(w, at(k))).collect();
+        if let (Some(&first), Some(&last)) = (inside.first(), inside.last()) {
+            let (from, to) = (at(first.saturating_sub(1)), at((last + 1).min(steps)));
+            (w.from, w.to) = (from, to);
+        }
+    }
     join(&mut making);
     let keep = kept(&making, |w| {
         // Over its storey's floor, half of it at least; seen from one side, a metre long at least.
-        let (n, d) = axes(w.angle);
         let length = w.to - w.from;
-        let on_floor = floor.as_ref().is_none_or(|cells| {
-            let steps = (length / 250.0).ceil().max(1.0) as usize;
-            let inside = (0..=steps)
-                .filter(|k| {
-                    let t = w.from + length * *k as f64 / steps as f64;
-                    // On its axis, or on either side just past its faces: an outer wall stands beside the floor, not over it.
-                    let beside = w.thickness.unwrap_or(THICKNESS) / 2.0 + CELL / 2.0;
-                    [0.0, beside, -beside].iter().any(|o| {
-                        let p = unplace([n[0] * (w.offset + o) + d[0] * t, n[1] * (w.offset + o) + d[1] * t]);
-                        cells.contains(&((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64))
-                    })
-                })
-                .count();
+        let on_floor = {
+            let steps = (length / TRIM).ceil().max(1.0) as usize;
+            let inside = (0..=steps).filter(|k| over(w, w.from + length * *k as f64 / steps as f64)).count();
             inside * 2 > steps
-        });
-        if w.posts && length < min_length.max(PILLAR) {
+        };
+        if w.open > HANGS {
+            Some("nothing stands under it: a beam's side or a lowered ceiling's edge")
+        } else if w.posts && w.open > OPEN_SHARE {
+            Some("a beam on posts: it stands on nothing for most of its length")
+        } else if w.posts && length < min_length.max(PILLAR) {
             Some("a pillar or a post: what stands on it stands on nothing between pillars")
         } else if length < min_length {
             Some("shorter than asked")
@@ -985,7 +1156,9 @@ pub fn walls(
         let (mut confidence, mut reasons) = (1.0, Vec::new());
         if w.faces.len() < 2 {
             confidence *= 0.6;
-            reasons.push(if met {
+            reasons.push(if w.beside {
+                "seen from one side: as thick as a face beside it, seen along part of it"
+            } else if met {
                 "seen from one side: as thick as the walls it meets"
             } else {
                 "seen from one side: its thickness is a guess"
@@ -998,6 +1171,10 @@ pub fn walls(
         if rms > 6.0 {
             confidence *= 0.8;
             reasons.push("its face is uneven");
+        }
+        if w.filled {
+            confidence *= 0.8;
+            reasons.push("something was scanned in it: a window's recess, or a shelf before a wall");
         }
         if w.posts {
             confidence *= 0.5;

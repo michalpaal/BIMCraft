@@ -62,21 +62,33 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **Breaks.** A face breaks where its points stop for 300 mm, unless the sill under a window bridges the break, seen
     300–700 mm over the level.
   - **Pairs.** Two faces 40–700 mm apart, running together over half the shorter, with nothing scanned between them, are a
-    wall: the longest together first. A face left alone is a wall seen from one side: as thick as the walls it meets,
-    behind its face away from the room.
+    wall: the longest together first. Something scanned between them still makes a wall when they are at most 450 mm apart
+    and run together 1.5 m at least (a facade's window recesses hold blinds' boxes, frames and glass): less sure, with why.
+  - **Seen from one side.** A face left alone is a wall seen from one side, its body behind the face, away from the room
+    it was scanned from. Which side that is, in order:
+    - a parallel face 40–700 mm away, beside it for 300 mm at least with nothing between, is its other face, seen along
+      part of it only: the wall lies between them, as thick as they are apart;
+    - failing a face, the points: when on one side only each stretch's nearest point lines up 40–700 mm away along 30% of
+      it at least, with nothing nearer, that is its other face (no scanner sees into a wall; a room has things anywhere);
+    - a face that runs on down past the floor (60–400 mm under it, along 30% of it at least) is an outer wall's outside:
+      the room it was seen from is outdoors, the side the storey's floor is clearly not under;
+    - else the side more was scanned on near it, the wall as thick as the walls it meets.
   - **What is kept.** A wall stands over the storey's floor, or beside it: its axis or a point just past either face lies
-    over the floor, as an outer wall's inner side does; one seen from one side is a metre long at least. Of two
-    overlapping walls, the one seen from both sides, then the one with more points, is kept.
+    over the floor, as an outer wall's inner side does; its ends off the floor are cut off (a face run on over a gap to a
+    post or a fence outdoors). One seen from one side is a metre long at least. Of two overlapping walls, the one seen from
+    both sides, then the one with more points, is kept.
   - **On pillars.** Under the band, from 1.2 m (over planters, benches and parapets) to its foot, a wall stands on something
-    but for its windows and doors; for a wall seen from one side anything within 600 mm counts, so a cupboard hiding its foot
-    doesn't break it. One open there for more than half its length is a beam or a lintel on pillars or posts (the test scan's
-    arcade): it is cut where it is open for more than 1.5 m, and a piece under a metre long is left out as a pillar
+    but for its windows and doors; a wall seen from one side is looked at only at its face. One open there for more than
+    85% of its length stands on nothing: a beam's side or a lowered ceiling's edge, left out. One open for more than half
+    is a beam or a lintel on pillars or posts (the test scan's arcade): it is cut where it is open for more than 1.5 m;
+    a piece under a metre long is left out as a pillar, and one still open for over half its own length as a beam
     (`dropped`). Each wall's `open` says how much of it stands on nothing.
   - **Ends.** Each end is joined to the axis of the wall it runs into.
-  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 83 walls in
-    about 12 s, 41 of them seen from both sides. The exterior walls and partitions are right. Still to drop in review: kerbs,
-    fences and benches outside along the south side, and a few walls too thick where a face of furniture paired with a
-    wall's. `dropped` lists what was left out and why, for tuning.
+  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 61 walls in
+    about 12 s, 46 of them seen from both sides, 24 less sure than 80%. Tuned by sections across each doubtful wall against
+    the scan: the exterior walls and partitions are right, those seen from one side lie behind their faces, and none runs
+    out of the building. Still to judge in review: a few walls by a lowered ceiling's edge or a glazed partition, and a
+    beam's piece in the arcade. `dropped` lists what was left out and why, for tuning.
 - **`scan_accept {levels?, replace_levels?, renumber?, walls?, level?, height?}`.** Builds what a review kept, without reading
   the scan again: a level at each elevation where none stands. With `replace_levels` the project's other levels go, but for
   those something stands on (`kept`, each with why); a scan on one moves to the new level nearest, staying where it is. Every
