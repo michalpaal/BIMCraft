@@ -367,6 +367,17 @@ const FACE_BAND: f64 = 20.0;
 /// [`BRIDGE`] (mm).
 const GAP: f64 = 300.0;
 const BRIDGE: f64 = 3000.0;
+/// Under a wall's band, from [`FOOT`] (mm over the level, over planters, benches and parapets) to the band's foot: a wall stands
+/// there but for its windows and doors. One open there for more than [`OPEN_SHARE`] of its length is a beam or a lintel on
+/// pillars or posts, cut where it is open for longer than [`OPEN`] (mm); [`STEP`] mm is how finely that is looked at.
+const FOOT: f64 = 1200.0;
+const OPEN: f64 = 1500.0;
+const OPEN_SHARE: f64 = 0.5;
+const STEP: f64 = 100.0;
+/// How near a wall what hides its foot may stand, mm: a cupboard against it, a table.
+const NEAR: f64 = 600.0;
+/// A piece cut so, shorter than this (mm), is a pillar or a post, not a wall.
+const PILLAR: f64 = 1000.0;
 /// How thick a wall may be, its two faces this far apart, mm.
 const THICK: (f64, f64) = (40.0, 700.0);
 /// How far a wall's end may be from the wall it meets to be joined to it, beyond half their thicknesses, mm.
@@ -390,6 +401,8 @@ pub struct WallFound {
     pub reasons: Vec<&'static str>,
     /// Why it was left out, if it was.
     pub dropped: Option<&'static str>,
+    /// The share of its length it stands on nothing under its band (0 to 1): high over pillars and posts.
+    pub open: f64,
 }
 
 /// What `scan_walls` finds on a storey: its walls, the storey's base and the top of its walls (its ceiling, or a guess), the
@@ -600,6 +613,10 @@ struct Making {
     thickness: Option<f64>,
     room: f64,
     faces: Vec<Face>,
+    /// Cut from a wall that stood on nothing for most of its length under its band: a piece over a pillar or a post.
+    posts: bool,
+    /// The share of its length it stands on nothing under its band, 0 to 1.
+    open: f64,
 }
 
 /// Pairs the faces of one direction into walls: two facing each other a wall's thickness apart, over half the shorter's
@@ -636,6 +653,8 @@ fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
             thickness: Some(gap),
             room: 0.0,
             faces: vec![a.clone(), b.clone()],
+            posts: false,
+            open: 0.0,
         });
     }
     for (i, f) in faces.iter().enumerate().filter(|(i, _)| !used[*i]) {
@@ -648,9 +667,73 @@ fn pair(faces: &[Face], all: &[[f64; 2]]) -> Vec<Making> {
             thickness: None,
             room: room_side(f, all),
             faces: vec![f.clone()],
+            posts: false,
+            open: 0.0,
         });
     }
     out
+}
+
+/// Of `w`, where it stands on something under its band, `under` (the points there, in a grid of
+/// [`STEP`] cells): itself when it stands for most of its length; else the stretches over what holds it up, cut where it is
+/// open for longer than [`OPEN`], each marked as standing on posts.
+fn standing(w: &Making, under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> Vec<Making> {
+    let Some(t) = w.thickness.filter(|_| !under.is_empty()) else { return vec![w.clone()] };
+    let (n, d) = axes(w.angle);
+    let length = w.to - w.from;
+    let steps = (length / STEP).ceil().max(1.0) as usize;
+    // Seen from one side, furniture before it may hide it, where a pillar's gap shows nothing near: so anything near counts.
+    let half = t / 2.0 + FACE_BAND + if w.faces.len() < 2 { NEAR } else { 0.0 };
+    let solid: Vec<bool> = (0..steps)
+        .map(|k| {
+            let (a, b) = (w.from + k as f64 * STEP, (w.from + (k + 1) as f64 * STEP).min(w.to));
+            let mid = (a + b) / 2.0;
+            let c = [n[0] * w.offset + d[0] * mid, n[1] * w.offset + d[1] * mid];
+            let reach = ((half.max(STEP / 2.0)) / STEP).ceil() as i64 + 1;
+            let (cx, cy) = ((c[0] / STEP).floor() as i64, (c[1] / STEP).floor() as i64);
+            (-reach..=reach).any(|i| {
+                (-reach..=reach).any(|j| {
+                    under.get(&(cx + i, cy + j)).is_some_and(|ps| {
+                        ps.iter().any(|p| {
+                            let (across, along) = (dot(*p, n) - w.offset, dot(*p, d));
+                            across.abs() <= half && along >= a && along <= b
+                        })
+                    })
+                })
+            })
+        })
+        .collect();
+    let open = solid.iter().filter(|s| !**s).count() as f64 / steps as f64;
+    if open <= OPEN_SHARE {
+        return vec![Making { open, ..w.clone() }];
+    }
+    // The stretches standing on something, joined over gaps no longer than `OPEN`.
+    let gap = (OPEN / STEP).round() as usize;
+    let mut out = Vec::new();
+    let mut run: Option<(usize, usize)> = None;
+    for (k, s) in solid.iter().enumerate() {
+        if !s {
+            continue;
+        }
+        run = match run {
+            Some((first, last)) if k - last <= gap + 1 => Some((first, k)),
+            Some((first, last)) => {
+                out.push((first, last));
+                Some((k, k))
+            }
+            None => Some((k, k)),
+        };
+    }
+    out.extend(run);
+    out.into_iter()
+        .map(|(first, last)| Making {
+            from: w.from + first as f64 * STEP,
+            to: (w.from + (last + 1) as f64 * STEP).min(w.to),
+            posts: true,
+            open,
+            ..w.clone()
+        })
+        .collect()
 }
 
 /// Whether nothing was scanned between the faces `a` and `b`, where they overlap: a wall's inside.
@@ -824,6 +907,17 @@ pub fn walls(
     } else {
         (Vec::new(), Vec::new())
     };
+    // What stands under the band, more coarsely: whether a wall stands on anything there.
+    let under: HashMap<(i64, i64), Vec<[f64; 2]>> = if FOOT < band.0 {
+        let (_, all) = uprights(model, pc, (base + FOOT, base + band.0), spacing.max(SPACING), progress)?;
+        let mut grid: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+        for p in all {
+            grid.entry(((p[0] / STEP).floor() as i64, (p[1] / STEP).floor() as i64)).or_default().push(p);
+        }
+        grid
+    } else {
+        HashMap::new()
+    };
     if let Some(p) = progress {
         p.check()?;
     }
@@ -846,6 +940,9 @@ pub fn walls(
             sure_thickness.push(true);
         }
     }
+    let (making, sure_thickness): (Vec<Making>, Vec<bool>) =
+        making.iter().zip(sure_thickness).flat_map(|(w, sure)| standing(w, &under).into_iter().map(move |w| (w, sure))).unzip();
+    let mut making = making;
     join(&mut making);
     let keep = kept(&making, |w| {
         // Over its storey's floor, half of it at least; seen from one side, a metre long at least.
@@ -866,7 +963,9 @@ pub fn walls(
                 .count();
             inside * 2 > steps
         });
-        if length < min_length {
+        if w.posts && length < min_length.max(PILLAR) {
+            Some("a pillar or a post: what stands on it stands on nothing between pillars")
+        } else if length < min_length {
             Some("shorter than asked")
         } else if !on_floor {
             Some("not over the storey's floor")
@@ -900,6 +999,10 @@ pub fn walls(
             confidence *= 0.8;
             reasons.push("its face is uneven");
         }
+        if w.posts {
+            confidence *= 0.5;
+            reasons.push("cut where it stands on nothing: over pillars or posts, or a wide opening");
+        }
         let found = WallFound {
             from: at(w.from),
             to: at(w.to),
@@ -910,6 +1013,7 @@ pub fn walls(
             confidence,
             reasons,
             dropped: why,
+            open: w.open,
         };
         if why.is_some() { dropped.push(found) } else { out.push(found) }
     }

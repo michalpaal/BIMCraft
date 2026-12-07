@@ -88,6 +88,8 @@ pub(crate) struct ScanToModel {
     pub(crate) current: Option<usize>,
     pub(crate) job: Option<ScanJob>,
     pub(crate) message: Option<(String, bool)>,
+    /// Create Levels deletes the project's other levels, but for those something stands on.
+    pub(crate) replace_levels: bool,
 }
 
 impl ScanToModel {
@@ -105,6 +107,7 @@ impl ScanToModel {
             current: None,
             job: None,
             message: None,
+            replace_levels: false,
         }
     }
 
@@ -329,7 +332,7 @@ impl BimApp {
         let params = match d.step {
             Step::Storeys => {
                 let levels: Vec<f64> = d.storeys.iter().filter(|s| s.choice == Choice::Accept).map(|s| s.elevation).collect();
-                json!({"levels": levels})
+                json!({"levels": levels, "replace_levels": d.replace_levels})
             }
             Step::Walls => {
                 let walls: Vec<Value> = d
@@ -356,7 +359,17 @@ impl BimApp {
                     }
                     Step::Walls => d.walls.iter_mut().filter(|w| w.choice == Choice::Accept).for_each(|w| w.choice = Choice::Made),
                 }
-                d.message = Some((tf("{} made, one undo step.", &[&made.to_string()]), false));
+                let mut text = tf("{} made, one undo step.", &[&made.to_string()]);
+                if let Some(deleted) = r["deleted"].as_array().filter(|d| !d.is_empty()) {
+                    text.push(' ');
+                    text.push_str(&tf("{} levels deleted.", &[&deleted.len().to_string()]));
+                }
+                for k in r["kept"].as_array().into_iter().flatten() {
+                    let (name, why) = (k["name"].as_str().unwrap_or_default(), k["why"].as_str().unwrap_or_default());
+                    text.push(' ');
+                    text.push_str(&tf("{} kept: {}.", &[name, why]));
+                }
+                d.message = Some((text, false));
             }
             Err(e) => d.message = Some((e, true)),
         }
@@ -480,6 +493,10 @@ impl BimApp {
                             d.accept_sure();
                         }
                     });
+                    if d.step == Step::Storeys {
+                        ui.checkbox(&mut d.replace_levels, t("Delete the other levels (those nothing stands on)"))
+                            .on_hover_text(t("Kept levels are numbered from the lowest up either way; a level you named keeps its name."));
+                    }
                     let words = match d.step {
                         Step::Storeys => msg!("Create {} Levels"),
                         Step::Walls => msg!("Create {} Walls"),

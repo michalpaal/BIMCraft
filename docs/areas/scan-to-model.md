@@ -67,13 +67,21 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **What is kept.** A wall stands over the storey's floor, or beside it: its axis or a point just past either face lies
     over the floor, as an outer wall's inner side does; one seen from one side is a metre long at least. Of two
     overlapping walls, the one seen from both sides, then the one with more points, is kept.
+  - **On pillars.** Under the band, from 1.2 m (over planters, benches and parapets) to its foot, a wall stands on something
+    but for its windows and doors; for a wall seen from one side anything within 600 mm counts, so a cupboard hiding its foot
+    doesn't break it. One open there for more than half its length is a beam or a lintel on pillars or posts (the test scan's
+    arcade): it is cut where it is open for more than 1.5 m, and a piece under a metre long is left out as a pillar
+    (`dropped`). Each wall's `open` says how much of it stands on nothing.
   - **Ends.** Each end is joined to the axis of the wall it runs into.
   - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 83 walls in
     about 12 s, 41 of them seen from both sides. The exterior walls and partitions are right. Still to drop in review: kerbs,
     fences and benches outside along the south side, and a few walls too thick where a face of furniture paired with a
     wall's. `dropped` lists what was left out and why, for tuning.
-- **`scan_accept {levels?, walls?, level?, height?}`.** Builds what a review kept, without reading the scan again: a level at
-  each elevation where none stands, and each wall (`from`, `to`, `thickness`) on `level`, `height` tall, of a wall type as
+- **`scan_accept {levels?, replace_levels?, renumber?, walls?, level?, height?}`.** Builds what a review kept, without reading
+  the scan again: a level at each elevation where none stands. With `replace_levels` the project's other levels go, but for
+  those something stands on (`kept`, each with why); a scan on one moves to the new level nearest, staying where it is. Every
+  level named by number and each new one is numbered again from the lowest up among all the levels (`renumber`, on by
+  default); a level the user named keeps its name. And each wall (`from`, `to`, `thickness`) on `level`, `height` tall, of a wall type as
   thick, all in one step. The desktop's window builds through it.
 - **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
 - **`scan_openings {cloud, walls?, apply?}`.**
@@ -160,6 +168,8 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   opens that plan and centres it on the current wall.
 - **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
   Shift+A keeps every open one at least 0.8 sure. The same are buttons.
+- **Delete the other levels**, a check box on the Storeys step, makes Create Levels replace the project's levels (but for
+  those something stands on, said after); either way the levels are numbered from the lowest up.
 - **Create N Levels / Create N Walls** builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
   Walls are as tall as the storey's ceiling over its floor, as `scan_walls` measured it.
 

@@ -372,3 +372,100 @@ fn scan_accept_builds_the_levels_and_walls_a_review_kept_without_reading_the_sca
     }
     assert_eq!(s.model.elements.len(), before);
 }
+
+/// The flat with a porch along its east side instead of the ground there: a terrace level with its floor, under a ceiling
+/// 2700 high, and four pillars 400 square on x 12800 to 13200 carrying a beam as wide from 2300 up, planters between them.
+fn porch() -> Vec<Face> {
+    let mut f: Vec<Face> = flat().into_iter().filter(|f| !(f.o == [10300.0, -300.0, -150.0])).collect();
+    f.push(level(10300.0, -300.0, 13600.0, 8300.0, 0.0));
+    f.push(level(10300.0, -300.0, 12800.0, 8300.0, 2700.0));
+    for y in [0.0, 2600.0, 5200.0, 7600.0] {
+        let (x0, x1, y1) = (12800.0, 13200.0, y + 400.0);
+        f.push(wall(x0, y, x1, y, 0.0, 2300.0));
+        f.push(wall(x0, y1, x1, y1, 0.0, 2300.0));
+        f.push(wall(x0, y, x0, y1, 0.0, 2300.0));
+        f.push(wall(x1, y, x1, y1, 0.0, 2300.0));
+    }
+    // Planters 600 high between the pillars, in their line.
+    for (y0, y1) in [(400.0, 2600.0), (3000.0, 5200.0), (5600.0, 7600.0)] {
+        let (a, b) = (y0 + 300.0, y1 - 300.0);
+        f.push(wall(12850.0, a, 13150.0, a, 0.0, 600.0));
+        f.push(wall(12850.0, b, 13150.0, b, 0.0, 600.0));
+        f.push(wall(12850.0, a, 12850.0, b, 0.0, 600.0));
+        f.push(wall(13150.0, a, 13150.0, b, 0.0, 600.0));
+    }
+    // The beam: its two sides and its underside.
+    f.push(wall(12800.0, -300.0, 12800.0, 8300.0, 2300.0, 2700.0));
+    f.push(wall(13200.0, -300.0, 13200.0, 8300.0, 2300.0, 2700.0));
+    f.push(level(12800.0, -300.0, 13200.0, 8300.0, 2300.0));
+    f
+}
+
+#[test]
+fn scan_walls_leaves_out_a_beam_on_pillars_which_stands_on_nothing_between_them() {
+    let mut s = Session::new();
+    let pts = points(&porch(), 20.0);
+    let path = xyz("porch", "porch.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    // Nothing along the pillars' line.
+    assert!(!walls.iter().any(|w| (w.from[0] - 13000.0).abs() < 400.0 && (w.to[0] - 13000.0).abs() < 400.0), "{walls:#?}");
+    // The house's walls as before.
+    let east = wall_along(&walls, [10150.0, -150.0], [10150.0, 8150.0], 60.0).unwrap_or_else(|| panic!("no east wall: {walls:#?}"));
+    assert!((east.thickness - 300.0).abs() <= 20.0 && east.faces == 2, "{east:?}");
+    assert_eq!(walls.len(), 6, "{walls:#?}");
+    // Said why.
+    let dropped = r["dropped"].as_array().unwrap();
+    assert!(dropped.iter().any(|w| w["why"].as_str().is_some_and(|y| y.contains("pillars"))), "{dropped:#?}");
+}
+
+/// The levels' names, lowest first.
+fn level_names(s: &Session) -> Vec<(String, f64)> {
+    let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();
+    v.sort_by(|a, b| a.1.total_cmp(&b.1));
+    v
+}
+
+#[test]
+fn scan_accept_numbers_the_levels_lowest_first_or_replaces_those_nothing_stands_on() {
+    // Kept: the levels at 0 and 3000 stay, and every level named by number is numbered again from the lowest up; one the
+    // user named keeps its name.
+    let mut s = Session::new();
+    run(&mut s, "level", json!({"elevation": 9000.0, "name": "Roof"}));
+    run(&mut s, "scan_accept", json!({"levels": [-1500.0, 6000.0]}));
+    let names = level_names(&s);
+    assert_eq!(
+        names,
+        [
+            ("Level 1".into(), -1500.0),
+            ("Level 2".into(), 0.0),
+            ("Level 3".into(), 3000.0),
+            ("Level 4".into(), 6000.0),
+            ("Roof".into(), 9000.0)
+        ],
+        "{names:?}"
+    );
+    run(&mut s, "undo", json!({}));
+    assert_eq!(level_names(&s).len(), 3);
+    // Replaced: the old levels go, but for one a wall stands on, which is kept and said; a scan placed on one moves to the
+    // new level nearest it and stays where it was.
+    let mut s = Session::new();
+    let old: Vec<u64> = s.model.levels().into_iter().map(|(id, _)| id).collect();
+    run(&mut s, "wall", json!({"points": [[0, 0], [4000, 0]], "level": old[0], "height": 2500}));
+    let path = xyz("accept", "dots.xyz", &[[0.0, 0.0, 0.0], [1000.0, 1000.0, 2000.0], [2000.0, 0.0, 500.0]]);
+    let cloud = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "level": old[1]}))["id"].as_u64().unwrap();
+    let before = s.model.cloud_box(cloud).unwrap();
+    let r = run(&mut s, "scan_accept", json!({"levels": [150.0, 3300.0], "replace_levels": true}));
+    let names = level_names(&s);
+    assert_eq!(names, [("Level 1".into(), 0.0), ("Level 2".into(), 150.0), ("Level 3".into(), 3300.0)], "{names:?} {r}");
+    assert_eq!(r["kept"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(s.model.elements.get(old[1]).is_none(), "the level only the scan stood on went");
+    let after = s.model.cloud_box(cloud).unwrap();
+    assert!((before.0[2] - after.0[2]).abs() < 1e-6 && (before.1[2] - after.1[2]).abs() < 1e-6, "{before:?} {after:?}");
+    run(&mut s, "undo", json!({}));
+    assert_eq!(level_names(&s).len(), 2);
+    assert!(s.execute("scan_accept", &json!({"levels": [0.0], "replace_levels": "yes"})).is_err());
+}

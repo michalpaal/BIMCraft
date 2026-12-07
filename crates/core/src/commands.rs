@@ -468,9 +468,13 @@ pub static ALL: &[Command] = &[
         "scan_accept",
         ui_msg!("Accept Scan Proposals"),
         &[],
-        "{levels?: [elevation…], walls?: [{from: [x, y], to: [x, y], thickness}], level?, height?} builds what a review of \
-         `scan_levels` and `scan_walls` kept, without reading the scan again: a level at each elevation (mm) where none stands, \
-         and each wall on `level` (the lowest unless given), `height` mm tall (2700 by default; `scan_walls` replies it as \
+        "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], level?, height?} \
+         builds what a review of `scan_levels` and `scan_walls` kept, without reading the scan again: a level at each elevation \
+         (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
+         (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
+         false, every level named by number (`Level 3`) and each new one is named again by its place from the lowest up among \
+         all the levels, a level the user named keeping its name. It builds \
+         each wall on `level` (the lowest unless given), `height` mm tall (2700 by default; `scan_walls` replies it as \
          `top` less `base`), of a wall type as thick (rounded to 5 mm: one of the project's within 3 mm, or a new \
          `Scan <thickness>`). Replies `made`, all in one step",
         scan_accept,
@@ -486,7 +490,7 @@ pub static ALL: &[Command] = &[
          paired into walls by their thickness, and their ends joined. Replies `walls`, each with its `key`, its axis `from` \
          and `to`, its `length`, `thickness`, `faces` (2, or 1: seen from one side, its thickness taken from the walls it meets \
          or guessed), the `points` on its faces, `rms` (how far they stray, mm), a `confidence` from 0 to 1 and the `reasons` \
-         it isn't more; `base`, `top` (the ceiling, or a guess when `ceiling` is false), `band` and `directions` (degrees \
+         it isn't more, and `open`, the share of its length it stands on nothing under the band (over pillars); `base`, `top` (the ceiling, or a guess when `ceiling` is false), `band` and `directions` (degrees \
          from east, of the walls' faces' normals); `dropped`, the walls it left out, each with `why`. It changes nothing unless `apply` is true (every wall) or a list of keys: \
          then each becomes a wall from the level to the top, of a type as thick (one of the project's within 3 mm, or a new \
          `Scan <thickness>`), listed in `made`, all in one step",
@@ -12074,6 +12078,7 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
                 "rms": (w.rms * 10.0).round() / 10.0,
                 "confidence": (w.confidence * 100.0).round() / 100.0,
                 "reasons": w.reasons,
+                "open": (w.open * 100.0).round() / 100.0,
             })
         })
         .collect();
@@ -12093,6 +12098,7 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
             "thickness": round(w.thickness),
             "faces": w.faces,
             "points": w.points,
+            "open": (w.open * 100.0).round() / 100.0,
             "why": w.dropped,
         })).collect::<Vec<Value>>(),
     });
@@ -12147,10 +12153,83 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
         Some(v) => return Err(bad(c, format!("`levels` is a list of elevations, mm, at most 1000, got {v}"))),
         None => Vec::new(),
     };
-    for z in levels {
-        if crate::scan_model::level_at(&s.model, z).is_none() {
-            let r = self::level(s, &json!({"elevation": z}))?;
-            made.extend(r["id"].as_u64());
+    let replace = flag_or(c, p, "replace_levels", false)?;
+    let renumber = flag_or(c, p, "renumber", true)?;
+    let mut targets = Vec::new();
+    for &z in &levels {
+        let id = match crate::scan_model::level_at(&s.model, z) {
+            Some(id) => id,
+            None => {
+                let r = self::level(s, &json!({"elevation": z}))?;
+                let id = r["id"].as_u64().ok_or_else(|| bad(c, "a level was made without an id"))?;
+                made.push(id);
+                id
+            }
+        };
+        targets.push((id, s.model.elevation(s.model.guid(id))));
+    }
+    let (mut kept, mut deleted) = (Vec::new(), Vec::new());
+    if replace && !targets.is_empty() {
+        let old: Vec<(Id, f64)> =
+            s.model.levels().into_iter().filter(|(id, _)| !targets.iter().any(|t| t.0 == *id)).map(|(id, l)| (id, l.elevation)).collect();
+        for (id, elevation) in old {
+            let guid = s.model.guid(id);
+            // What stands on it: not its own plans, which go with it, nor another level, nor a scan, which moves.
+            let (mut on, mut scans) = (0, Vec::new());
+            for r in s.model.lookup().referrers(&guid) {
+                match s.model.elements.get(r) {
+                    Some(Element::PlanView(_) | Element::Level(_)) => {}
+                    Some(Element::PointCloud(_)) => scans.push(r),
+                    _ => on += 1,
+                }
+            }
+            if on > 0 {
+                let name = s.model.elements.get(id).map(|e| match e {
+                    Element::Level(l) => l.name.clone(),
+                    _ => String::new(),
+                });
+                kept.push(json!({"level": id, "name": name, "why": format!("{on} elements stand on it")}));
+                continue;
+            }
+            // A scan on it moves to the new level nearest, where it stays.
+            let Some(&(to, to_z)) = targets.iter().min_by(|a, b| (a.1 - elevation).abs().total_cmp(&(b.1 - elevation).abs())) else {
+                continue;
+            };
+            let to_guid = s.model.guid(to);
+            let base = |m: &Model, g: Guid| m.elevation(g);
+            let from_z = base(&s.model, guid);
+            for scan in scans {
+                if let Some(Element::PointCloud(pc)) = s.model_mut().elements.get_mut(scan) {
+                    pc.level = to_guid;
+                    pc.offset += from_z - to_z;
+                }
+            }
+            delete(s, &json!({"ids": [id]}))?;
+            deleted.push(id);
+        }
+    }
+    // Every level named by number, numbered again from the lowest up among all the levels.
+    if renumber && !levels.is_empty() {
+        let word = s.model.language.word("Level").to_string();
+        let numbered = |name: &str| {
+            name.strip_prefix(word.as_str())
+                .and_then(|r| r.strip_prefix(' '))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let mut all: Vec<(Id, f64, bool)> =
+            s.model.levels().into_iter().map(|(id, l)| (id, l.elevation, numbered(&l.name) || made.contains(&id))).collect();
+        all.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let names: Vec<(Id, String)> =
+            all.iter().enumerate().filter(|(_, l)| l.2).map(|(k, l)| (l.0, format!("{word} {}", k + 1))).collect();
+        let taken: Vec<String> =
+            s.model.levels().into_iter().filter(|(id, _)| !names.iter().any(|n| n.0 == *id)).map(|(_, l)| l.name.clone()).collect();
+        for (id, name) in names {
+            if taken.contains(&name) {
+                continue;
+            }
+            if let Some(Element::Level(l)) = s.model_mut().elements.get_mut(id) {
+                l.name = name;
+            }
         }
     }
     let walls = match p.get("walls") {
@@ -12182,7 +12261,12 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
             made.extend(scan_wall(s, from, to, thickness, level_id, height)?);
         }
     }
-    Ok(json!({"made": made}))
+    let mut out = json!({"made": made});
+    if replace {
+        out["deleted"] = json!(deleted);
+        out["kept"] = json!(kept);
+    }
+    Ok(out)
 }
 
 /// A scan's index: found again (at `path`, or where the project holds it), said of, built again from its files, or deleted;
