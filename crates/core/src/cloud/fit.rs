@@ -194,11 +194,16 @@ fn key(p: [f32; 3], cube: f64) -> (i64, i64, i64) {
 
 /// `points` thinned to the first in each cube `cube` mm wide, in their order; all of them for no cube.
 pub fn thin(points: &[[f32; 3]], cube: f64) -> Vec<[f32; 3]> {
+    thin_kept(points, cube).into_iter().filter_map(|i| points.get(i).copied()).collect()
+}
+
+/// Which of `points` [`thin`] keeps, in order: so what goes with each point (its intensity) can be kept with it.
+pub fn thin_kept(points: &[[f32; 3]], cube: f64) -> Vec<usize> {
     if !(cube.is_finite() && cube > 0.0) {
-        return points.to_vec();
+        return (0..points.len()).collect();
     }
     let mut seen = std::collections::HashSet::with_capacity(points.len() / 4);
-    points.iter().copied().filter(|p| seen.insert(key(*p, cube))).collect()
+    (0..points.len()).filter(|&i| seen.insert(key(points[i], cube))).collect()
 }
 
 /// Points in cubes `cell` mm wide: their neighbours found by looking only in the cubes round them.

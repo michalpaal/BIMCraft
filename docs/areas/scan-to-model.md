@@ -80,31 +80,42 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     the floor or under the storey's ceiling, as an outer wall's inner side does. The ceiling counts for a strip whose floor
     lies lower or wasn't scanned (on the test scan, a strip 1.4 m wide along an outer wall, which was left out
     before); its ends off the floor are cut off (a face run on over a gap to a
-    post or a fence outdoors). One seen from one side is a metre long at least. Of two overlapping walls, the one seen from
-    both sides, then the one with more points, is kept.
+    post or a fence outdoors). One seen from one side is a metre long at least, and its points are not faint: where the
+    scan has intensities, a face whose points' middle intensity is under a third of the wall faces' is glass, or what a
+    pane of glass mirrors (on the test scan, a ghost wall behind the arcade's shop windows), and is left out. Of two
+    overlapping walls, the one read in the band, then the one seen from both sides, then the one with more points, is kept.
+  - **Under a window.** Where the band sees only a window's glass (a faint face, longer than a window the sill bridges),
+    the wall it stands in is read under it, in the sill's band (300–700 mm): two lines of faces a wall's thickness apart
+    with the glass between them, each along half the glass at least, its pieces broken by radiators or cupboards counted
+    together. The wall runs as far as the glass, cut where a wall read in the band runs on along its line, and is less
+    sure ("its band is a window's glass").
   - **On pillars.** Under the band, from 1.2 m (over planters, benches and parapets) to its foot, a wall stands on something
     but for its windows and doors; a wall seen from one side is looked at only at its face. One open there for more than
     85% of its length stands on nothing: a beam's side or a lowered ceiling's edge, left out. One open for more than half
     is a beam or a lintel on pillars or posts (the test scan's arcade): it is cut where it is open for more than 1.5 m;
     a piece under a metre long is left out as a pillar, and one still open for over half its own length as a beam
     (`dropped`). Each wall's `open` says how much of it stands on nothing.
-  - **Ends.** Each end is joined to the axis of the wall it runs into.
+  - **Ends.** Each end is joined to the axis of the wall it runs into, within half its thickness and 400 mm. At a corner,
+    where the other wall ends too, an end is lengthened to it from as far as a metre (a face in shadow, or hidden by what
+    stands in the corner), never cut back; one read under a window ends at its jamb.
   - **Columns.** What stands both under the band (from 1.2 m) and in it, in cells of 50 mm, gathered where they lie within
     two cells, is a column when it stands on the floor too (half its cells seen 300–700 mm over the level, so a lamp or a sign
     hanging into the band is not one), is 150–1500 mm each way, at most three times longer than wide, seen on two sides at least
-    (a third of each side, or of a round one's eighths), over the floor and in no proposed wall (a pier or a wall's end is
-    the wall's). It is measured square to the walls' first direction, and round when a circle round its middle fits its points
+    (a third of each side, or of a round one's eighths), over the floor and in no proposed wall nor against one (a pier, a
+    wall's end, shelves or a curtain by a wall are the wall's). But a wall that ends in it ran on along its face, the
+    pillar's face in line with the wall's (the arcade's corner pillar): that pillar is a column, and the wall is cut back
+    to its face. It is measured square to the walls' first direction, and round when a circle round its middle fits its points
     closer than half as far as the rectangle's sides do. Seen on fewer than all sides, it is less sure: its size is what was
     seen. A cabinet stops short of the band; the arcade's pillars, which the beam over them leaves out as walls, come back
-    as columns. On the test scan's ground floor it finds four: two of the arcade's pillars, a post on the street and one by a
-    stool, the last two for review to drop. `scan_accept {columns}` builds each of a column type as wide (`Scan 400 x 400`, `Scan Ø300`, or one of the
+    as columns. On the test scan's ground floor it finds six: four of the arcade's pillars (its corner one too), a post on
+    the street and one by a stool, the last two for review to drop. `scan_accept {columns}` builds each of a column type as wide (`Scan 400 x 400`, `Scan Ø300`, or one of the
     project's within 3 mm).
-  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 61 walls in
-    about 12 s, 46 of them seen from both sides, 24 less sure than 80%. Tuned by sections across each doubtful wall against
+  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 59 walls in
+    about 12 s, 47 of them seen from both sides, 20 less sure than 80%. Tuned by sections across each doubtful wall against
     the scan: the exterior walls and partitions are right, those seen from one side lie behind their faces, and none runs
     out of the building. The shop fronts along the arcade are a wall about 360 mm thick with
-    windows high in it: the band runs through their frames, so it comes out less sure (something scanned in it). Still to judge in review: a few walls by a lowered ceiling's edge or a glazed partition, and a
-    beam's piece in the arcade. `dropped` lists what was left out and why, for tuning.
+    windows high in it: the band runs through their frames, so it comes out less sure (something scanned in it). Still to judge in review: a few walls by a lowered ceiling's edge, and a beam's piece in the
+    arcade. `dropped` lists what was left out and why, for tuning.
 - **`scan_accept {levels?, replace_levels?, renumber?, walls?, level?, height?}`.** Builds what a review kept, without reading
   the scan again: a level at each elevation where none stands. With `replace_levels` the project's other levels go, but for
   those something stands on (`kept`, each with why); a scan on one moves to the new level nearest, staying where it is. Every

@@ -114,8 +114,14 @@ pub(crate) fn points(faces: &[Face], step: f64) -> Vec<[f64; 3]> {
     out
 }
 
-/// A folder of this test's own.
+/// A folder of this test's own; the folders of runs over an hour old cleared away, so scans written for tests don't pile up.
 fn folder(test: &str) -> PathBuf {
+    for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 3600);
+        if old && e.file_name().to_string_lossy().starts_with("bimcraft-scan-") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
     let dir = std::env::temp_dir().join(format!("bimcraft-scan-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -591,6 +597,153 @@ fn scan_walls_keeps_an_outer_wall_beside_a_strip_whose_floor_is_lower_under_the_
     assert!((east.thickness - 300.0).abs() <= 20.0 && east.faces == 2, "{east:?}");
     let partition = wall_along(&walls, [8600.0, 0.0], [8600.0, 8000.0], 200.0).unwrap_or_else(|| panic!("no partition: {walls:#?}"));
     assert!((partition.thickness - 100.0).abs() <= 20.0, "{partition:?}");
+}
+
+#[test]
+fn scan_walls_proposes_a_pillar_by_a_wall_s_end_in_line_with_its_face_and_stops_the_wall_at_it() {
+    // In the flat's east room, a wall 150 thick on y 2000 from x 7000 to 8450, and 250 past its end a pillar 600 square,
+    // its south face in line with the wall's: the wall's face runs on along the pillar, but the pillar is no wall's.
+    let mut f = flat();
+    f.push(wall(7000.0, 1925.0, 8450.0, 1925.0, 0.0, 2700.0));
+    f.push(wall(7000.0, 2075.0, 8450.0, 2075.0, 0.0, 2700.0));
+    f.push(wall(7000.0, 1925.0, 7000.0, 2075.0, 0.0, 2700.0));
+    f.push(wall(8450.0, 1925.0, 8450.0, 2075.0, 0.0, 2700.0));
+    f.push(wall(8700.0, 1925.0, 9300.0, 1925.0, 0.0, 2700.0));
+    f.push(wall(8700.0, 2525.0, 9300.0, 2525.0, 0.0, 2700.0));
+    f.push(wall(8700.0, 1925.0, 8700.0, 2525.0, 0.0, 2700.0));
+    f.push(wall(9300.0, 1925.0, 9300.0, 2525.0, 0.0, 2700.0));
+    let mut s = Session::new();
+    let pts = points(&f, 20.0);
+    let path = xyz("pier", "pier.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let columns = columns_of(&r);
+    let c = columns.iter().find(|c| (c.0[0] - 9000.0).abs() <= 60.0 && (c.0[1] - 2225.0).abs() <= 60.0);
+    assert!(c.is_some_and(|c| (c.1 - 600.0).abs() <= 40.0 && (c.2 - 600.0).abs() <= 40.0), "{columns:?}\n{:#}", r["walls"]);
+    let walls = proposed(&r);
+    let w = walls
+        .iter()
+        .find(|w| (w.from[1] - 2000.0).abs() < 60.0 && (w.to[1] - 2000.0).abs() < 60.0)
+        .unwrap_or_else(|| panic!("no wall on y 2000: {walls:#?}"));
+    assert!(w.from[0].max(w.to[0]) <= 8720.0 && w.from[0].min(w.to[0]) <= 7100.0, "{w:?}");
+}
+
+#[test]
+fn scan_walls_leaves_out_a_face_seen_from_one_side_whose_points_are_faint_a_reflection() {
+    // The flat as bright as a wall's paint, and in its east room a face floor to ceiling on x 8000 from y 1000 to 4000, seen
+    // from one side, its points faint: what a pane of glass mirrors.
+    let lit = |pts: Vec<[f64; 3]>, i: f64| pts.into_iter().map(move |p| (p, i));
+    let mut pts: Vec<([f64; 3], f64)> = lit(points(&flat(), 20.0), 150.0).collect();
+    pts.extend(lit(points(&[wall(8000.0, 1000.0, 8000.0, 4000.0, 0.0, 2700.0)], 20.0), 5.0));
+    pts.push(([0.0, 0.0, 0.0], 0.0));
+    pts.push(([0.0, 0.0, 0.0], 255.0));
+    use std::fmt::Write;
+    let mut text = String::new();
+    for (p, i) in &pts {
+        let _ = writeln!(text, "{:.4} {:.4} {:.4} {i}", p[0] / 1000.0, p[1] / 1000.0, p[2] / 1000.0);
+    }
+    let path = folder("faint").join("faint.xyz");
+    std::fs::write(&path, text).unwrap();
+    let mut s = Session::new();
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path.to_string_lossy(), "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    let x = |w: &Proposed| (w.from[0] + w.to[0]) / 2.0;
+    assert!(!walls.iter().any(|w| (x(w) - 8000.0).abs() < 400.0 && (w.from[0] - w.to[0]).abs() < 50.0), "{walls:#?}");
+    let dropped = r["dropped"].as_array().unwrap();
+    assert!(dropped.iter().any(|w| w["why"].as_str().is_some_and(|y| y.contains("faint"))), "{dropped:#?}");
+    // The flat's walls as before.
+    let east = wall_along(&walls, [10150.0, -150.0], [10150.0, 8150.0], 60.0).unwrap_or_else(|| panic!("no east wall: {walls:#?}"));
+    assert!((east.thickness - 300.0).abs() <= 20.0 && east.faces == 2, "{east:?}");
+}
+
+#[test]
+fn scan_walls_reads_a_wall_whose_band_is_a_window_s_glass_under_the_window() {
+    // The flat's east wall with a window 5 m wide from 1 m up to the ceiling: over its sill the band sees only its glass,
+    // faint, in the middle of the wall; under it the parapet's two faces, 300 apart, the inner one behind two radiators.
+    let lit = |pts: Vec<[f64; 3]>, i: f64| pts.into_iter().map(move |p| (p, i));
+    let mut f: Vec<Face> = flat().into_iter().filter(|f| f.o != [10000.0, 0.0, 0.0] && f.o != [10300.0, -300.0, 0.0]).collect();
+    let mut inner = wall(10000.0, 0.0, 10000.0, 8000.0, 0.0, 2700.0);
+    inner.holes.push([1500.0, 6500.0, 1000.0, 2700.0]);
+    // Two radiators under the window hide the parapet's inner face: it is seen in three pieces.
+    for y in [2500.0, 4500.0] {
+        inner.holes.push([y, y + 400.0, 100.0, 900.0]);
+        f.push(wall(9850.0, y, 9850.0, y + 400.0, 200.0, 800.0));
+    }
+    let mut outer = wall(10300.0, -300.0, 10300.0, 8300.0, 0.0, 5700.0);
+    outer.holes.push([1800.0, 6800.0, 1000.0, 2700.0]);
+    f.push(inner);
+    f.push(outer);
+    let mut pts: Vec<([f64; 3], f64)> = lit(points(&f, 20.0), 150.0).collect();
+    // The glass seen on past the window's jamb, 800 into the wall beside it.
+    pts.extend(lit(points(&[wall(10150.0, 700.0, 10150.0, 6500.0, 1000.0, 2700.0)], 20.0), 5.0));
+    pts.push(([0.0, 0.0, 0.0], 0.0));
+    pts.push(([0.0, 0.0, 0.0], 255.0));
+    use std::fmt::Write;
+    let mut text = String::new();
+    for (p, i) in &pts {
+        let _ = writeln!(text, "{:.4} {:.4} {:.4} {i}", p[0] / 1000.0, p[1] / 1000.0, p[2] / 1000.0);
+    }
+    let path = folder("glazed").join("glazed.xyz");
+    std::fs::write(&path, text).unwrap();
+    let mut s = Session::new();
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path.to_string_lossy(), "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    // A wall 300 thick on x 10150 runs along the window.
+    let along = |w: &Proposed| {
+        (w.from[0] - 10150.0).abs() < 40.0
+            && (w.to[0] - 10150.0).abs() < 40.0
+            && w.from[1].min(w.to[1]) <= 2000.0
+            && w.from[1].max(w.to[1]) >= 6000.0
+    };
+    let w = walls.iter().find(|w| along(w)).unwrap_or_else(|| panic!("no wall along the window: {walls:#?}\n{:#}", r["dropped"]));
+    assert!((w.thickness - 300.0).abs() <= 20.0, "{w:?}");
+    // The walls on its line don't overlap: the one read under the window stops where the one read in the band runs on.
+    let mut on: Vec<(f64, f64)> = walls
+        .iter()
+        .filter(|w| (w.from[0] - 10150.0).abs() < 40.0 && (w.to[0] - 10150.0).abs() < 40.0)
+        .map(|w| (w.from[1].min(w.to[1]), w.from[1].max(w.to[1])))
+        .collect();
+    on.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(on.windows(2).all(|p| p[1].0 >= p[0].1 - 100.0), "{on:?}");
+    // And none of another thickness along it.
+    assert!(
+        !walls
+            .iter()
+            .any(|w| (w.from[0] - 10150.0).abs() < 300.0 && (w.to[0] - 10150.0).abs() < 300.0 && (w.thickness - 300.0).abs() > 20.0),
+        "{walls:#?}"
+    );
+}
+
+#[test]
+fn scan_walls_closes_a_corner_whose_one_wall_was_seen_short_of_it() {
+    // The flat's north wall, scanned from inside only, not seen for 900 mm by its west end (in shadow): it and the west wall
+    // still meet at the corner.
+    let mut f: Vec<Face> = flat().into_iter().filter(|f| f.o != [0.0, 8000.0, 0.0]).collect();
+    let mut north = wall(0.0, 8000.0, 10000.0, 8000.0, 0.0, 2700.0);
+    north.holes.push([-1.0, 900.0, -1.0, 2701.0]);
+    f.push(north);
+    let mut s = Session::new();
+    let pts = points(&f, 20.0);
+    let path = xyz("corner", "corner.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let walls = proposed(&run(&mut s, "scan_walls", json!({"cloud": id, "level": ground})));
+    let north = walls
+        .iter()
+        .find(|w| (w.from[1] - w.to[1]).abs() < 50.0 && w.from[1] > 7500.0)
+        .unwrap_or_else(|| panic!("no north wall: {walls:#?}"));
+    assert!(north.from[0].min(north.to[0]) <= -100.0, "{north:?}");
+    let west = wall_along(&walls, [-150.0, -150.0], [-150.0, 8150.0], 60.0).unwrap_or_else(|| panic!("no west wall: {walls:#?}"));
+    assert!((west.thickness - 300.0).abs() <= 20.0, "{west:?}");
 }
 
 /// The levels' names, lowest first.

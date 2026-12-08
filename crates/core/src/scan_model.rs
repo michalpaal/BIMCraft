@@ -423,6 +423,9 @@ const ROUND: f64 = 0.5;
 /// The share of a face's length under which it runs on down under its band at most to hang: a ceiling's step or a
 /// beam's side.
 const HANGING: f64 = 0.2;
+/// A face seen from one side whose points' middle intensity is under this share of the scan's walls' is faint: glass, or what
+/// a pane of glass mirrors, and no wall.
+const FAINT: f64 = 0.33;
 /// How far a face must run beside another for it to be taken for its wall's other face, when they don't pair.
 const BESIDE: f64 = 300.0;
 /// How thick a wall may be, its two faces this far apart, mm.
@@ -431,6 +434,8 @@ const THICK: (f64, f64) = (40.0, 700.0);
 const MASONRY: f64 = 1000.0;
 /// How far a wall's end may be from the wall it meets to be joined to it, beyond half their thicknesses, mm.
 const JOIN: f64 = 400.0;
+/// How far, at a corner (the other wall ending where they meet too), mm.
+const CORNER: f64 = 1000.0;
 /// A wall seen from one side, meeting no wall to take its thickness from.
 const THICKNESS: f64 = 200.0;
 /// A wall's faces a scan sees on one side, behind which nothing was scanned this far, mm.
@@ -490,6 +495,8 @@ pub struct Walls {
 struct Upright {
     at: [f64; 2],
     angle: f64,
+    /// Its intensity, 0 to 255 over the scan's range, if the scan has them.
+    lit: Option<u8>,
 }
 
 /// The points of the scan `pc` places between the model's heights `z0` and `z1`, read `spacing` mm apart, that stand upright on
@@ -508,7 +515,10 @@ fn uprights(
     if z0 >= z1 {
         return Ok((Vec::new(), Vec::new()));
     }
-    let points = fit::thin(&cloud.points_in([lo[0], lo[1], z0], [hi[0], hi[1], z1], spacing, READ_MOST, progress)?, spacing);
+    let (read, lit) = cloud.points_lit_in([lo[0], lo[1], z0], [hi[0], hi[1], z1], spacing, READ_MOST, progress)?;
+    let kept = fit::thin_kept(&read, spacing);
+    let points: Vec<[f32; 3]> = kept.iter().filter_map(|&i| read.get(i).copied()).collect();
+    let lit: Vec<Option<u8>> = kept.iter().map(|&i| lit.as_ref().and_then(|l| l.get(i).copied())).collect();
     let normals = fit::normals(&points, spacing * 3.0);
     let place = model.cloud_place(pc);
     let turn = pc.angle;
@@ -519,10 +529,11 @@ fn uprights(
     let up = at
         .iter()
         .zip(&normals)
-        .filter_map(|(at, n)| {
+        .zip(&lit)
+        .filter_map(|((at, n), lit)| {
             let n = n.as_ref().filter(|n| n.normal[2].abs() <= STANDS && n.curvature <= FACE_FLAT)?;
             let angle = (f64::from(n.normal[1]).atan2(f64::from(n.normal[0])).to_degrees() + turn).rem_euclid(180.0);
-            Some(Upright { at: *at, angle })
+            Some(Upright { at: *at, angle, lit: *lit })
         })
         .collect();
     Ok((up, all))
@@ -576,6 +587,8 @@ struct Face {
     to: f64,
     points: usize,
     rms: f64,
+    /// Its points' middle intensity, if the scan has them.
+    lit: Option<f64>,
 }
 
 /// The unit normal and the unit direction along a face whose normal lies `angle` degrees from east.
@@ -592,7 +605,8 @@ fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
 /// break off for longer than [`GAP`], unless `low`'s points (the sill under a window) bridge the break.
 fn faces(up: &[Upright], low: &[Upright], angle: f64, spacing: f64, min_length: f64, band: f64) -> Vec<Face> {
     let (n, d) = axes(angle);
-    let mine: Vec<(f64, f64)> = up.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d))).collect();
+    let mine: Vec<(f64, f64, Option<u8>)> =
+        up.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d), u.lit)).collect();
     let sills: Vec<(f64, f64)> = low.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d))).collect();
     let (Some(lo), Some(hi)) = (mine.iter().map(|p| p.0).reduce(f64::min), mine.iter().map(|p| p.0).reduce(f64::max)) else {
         return Vec::new();
@@ -623,14 +637,16 @@ fn faces(up: &[Upright], low: &[Upright], angle: f64, spacing: f64, min_length: 
         let mut sill: Vec<f64> = sills.iter().filter(|p| (p.0 - offset).abs() <= FACE_BAND).map(|p| p.1).collect();
         sill.sort_by(f64::total_cmp);
         for (from, to) in runs(&along, &sill) {
-            let on: Vec<f64> = mine.iter().filter(|p| (p.0 - offset).abs() <= FACE_BAND && p.1 >= from && p.1 <= to).map(|p| p.0).collect();
+            let here = |p: &&(f64, f64, Option<u8>)| (p.0 - offset).abs() <= FACE_BAND && p.1 >= from && p.1 <= to;
+            let on: Vec<f64> = mine.iter().filter(here).map(|p| p.0).collect();
+            let lit = median(&mut mine.iter().filter(here).filter_map(|p| p.2.map(f64::from)).collect::<Vec<f64>>());
             let length = to - from;
             // Long enough, and scanned over a fifth of its length at least.
             if length < min_length || (on.len() as f64) < length / spacing * 0.2 {
                 continue;
             }
             let rms = (on.iter().map(|o| (o - offset).powi(2)).sum::<f64>() / on.len().max(1) as f64).sqrt();
-            out.push(Face { angle, offset, from, to, points: on.len(), rms });
+            out.push(Face { angle, offset, from, to, points: on.len(), rms, lit });
         }
     }
     out
@@ -686,6 +702,8 @@ struct Making {
     filled: bool,
     /// Seen from one side, its thickness taken from a face beside it, its own other face seen along only part of it.
     beside: bool,
+    /// Its band is a window's glass: read under the window, from its parapet's faces.
+    glazed: bool,
 }
 
 /// Pairs the faces of one direction into walls: two facing each other a wall's thickness apart, over half the shorter's
@@ -741,6 +759,7 @@ fn pair(faces: &[Face], all: &[[f64; 2]], under: &HashMap<(i64, i64), Vec<[f64; 
             open: 0.0,
             filled: !clear,
             beside: false,
+            glazed: false,
         });
     }
     for (i, f) in faces.iter().enumerate().filter(|(i, _)| !used[*i]) {
@@ -772,9 +791,73 @@ fn pair(faces: &[Face], all: &[[f64; 2]], under: &HashMap<(i64, i64), Vec<[f64; 
             open: 0.0,
             filled: false,
             beside: behind.is_some(),
+            glazed: false,
         });
     }
     out
+}
+
+/// The wall a faint face seen from one side (`w`, a window's glass) stands in, read under the window: of the lines of `low`'s
+/// faces (the band of its sill, [`LOW`]; a line's pieces, broken by a radiator or a cupboard, together) running along half of
+/// it at least, two facing each other a wall's thickness apart with the glass between them, those running along it longest.
+fn under_window(w: &Making, low: &[Face]) -> Option<Making> {
+    let glass = w.faces.first()?;
+    let length = w.to - w.from;
+    let along = |f: &Face| (f.to.min(w.to) - f.from.max(w.from)).max(0.0);
+    // The lines near the glass, each its pieces' offset (one peak's, so alike) and how much of the glass they run along.
+    let mut lines: Vec<(f64, f64, Vec<&Face>)> = Vec::new();
+    for f in low.iter().filter(|f| apart(f.angle, w.angle) <= TURN && (f.offset - glass.offset).abs() <= THICK.1 && along(f) > 0.0) {
+        match lines.iter_mut().find(|l| (l.0 - f.offset).abs() < 1.0) {
+            Some(l) => {
+                l.1 += along(f);
+                l.2.push(f);
+            }
+            None => lines.push((f.offset, along(f), vec![f])),
+        }
+    }
+    lines.retain(|l| l.1 >= length / 2.0);
+    let mut best: Option<(f64, usize, usize)> = None;
+    for i in 0..lines.len() {
+        for j in 0..lines.len() {
+            let (a, b) = (&lines[i], &lines[j]);
+            let gap = b.0 - a.0;
+            let between = glass.offset >= a.0 - FACE_BAND && glass.offset <= b.0 + FACE_BAND;
+            let run = a.1.min(b.1);
+            if (THICK.0..=THICK.1).contains(&gap) && between && best.is_none_or(|(r, _, _)| run > r) {
+                best = Some((run, i, j));
+            }
+        }
+    }
+    let (_, i, j) = best?;
+    // Each piece as far as the glass runs, with its points along it.
+    let clip = |f: &Face| {
+        let (from, to) = (f.from.max(w.from), f.to.min(w.to));
+        let share = if f.to > f.from { ((to - from) / (f.to - f.from)).clamp(0.0, 1.0) } else { 0.0 };
+        Face { from, to, points: (f.points as f64 * share) as usize, ..f.clone() }
+    };
+    // A line's pieces as one face: where they run along the glass, their points together.
+    let merged = |pieces: &[&Face]| {
+        let parts: Vec<Face> = pieces.iter().map(|f| clip(f)).collect();
+        let first = parts.first().cloned()?;
+        Some(Face {
+            from: parts.iter().map(|f| f.from).fold(f64::INFINITY, f64::min),
+            to: parts.iter().map(|f| f.to).fold(f64::NEG_INFINITY, f64::max),
+            points: parts.iter().map(|f| f.points).sum(),
+            rms: parts.iter().map(|f| f.rms).fold(0.0, f64::max),
+            ..first
+        })
+    };
+    let (a, b) = (lines[i].0, lines[j].0);
+    Some(Making {
+        offset: (a + b) / 2.0,
+        thickness: Some(b - a),
+        faces: vec![merged(&lines[i].2)?, merged(&lines[j].2)?],
+        posts: false,
+        filled: false,
+        beside: false,
+        glazed: true,
+        ..w.clone()
+    })
 }
 
 /// The share of the face `f`'s length that runs on down under its band: steps of [`STEP`] with points of `under` (in a
@@ -1062,11 +1145,19 @@ fn standing_free(
         if !over_floor(at) {
             continue;
         }
-        // In a wall: a pier or a wall's end, not a column.
+        // In a wall or by it: a pier, a wall's end, or what stands against a wall (shelves, a curtain), not a column. But a
+        // wall that ends in it ran on along its face, the pillar's face in line with the wall's: the pillar is a column.
         let reach = width.max(depth) / 2.0 + COLUMN_CELL;
+        let ends_in = |w: &WallFound| {
+            let box_holds = |p: [f64; 2]| {
+                let (o, t) = (dot(p, n), dot(p, d));
+                t >= t0 - COLUMN_CELL && t <= t1 + COLUMN_CELL && o >= o0 - COLUMN_CELL && o <= o1 + COLUMN_CELL
+            };
+            body(w, w.from).into_iter().chain(body(w, w.to)).any(box_holds)
+        };
         let in_wall = walls.iter().any(|w| {
             let l = (w.to[0] - w.from[0]).hypot(w.to[1] - w.from[1]);
-            if l <= 0.0 {
+            if l <= 0.0 || ends_in(w) {
                 return false;
             }
             let u = [(w.to[0] - w.from[0]) / l, (w.to[1] - w.from[1]) / l];
@@ -1145,6 +1236,51 @@ fn standing_free(
     out
 }
 
+/// The wall `w` across its thickness at `p` on its axis: its axis and just inside its faces.
+fn body(w: &WallFound, p: [f64; 2]) -> [[f64; 2]; 3] {
+    let l = (w.to[0] - w.from[0]).hypot(w.to[1] - w.from[1]).max(1e-9);
+    let across = [-(w.to[1] - w.from[1]) / l, (w.to[0] - w.from[0]) / l];
+    let h = (w.thickness / 2.0 - 10.0).max(0.0);
+    [p, [p[0] + across[0] * h, p[1] + across[1] * h], [p[0] - across[0] * h, p[1] - across[1] * h]]
+}
+
+/// Pulls each end of `w` whose thickness runs into the column `c` back along `w` to the column's face, keeping a wall 100 mm
+/// long at least.
+fn stop_at(w: &mut WallFound, c: &ColumnFound) {
+    let holds = |p: [f64; 2]| {
+        let v = [p[0] - c.at[0], p[1] - c.at[1]];
+        if c.round {
+            return v[0].hypot(v[1]) < c.width / 2.0;
+        }
+        let (s, k) = c.angle.to_radians().sin_cos();
+        let (t, o) = (v[0] * k + v[1] * s, -v[0] * s + v[1] * k);
+        t.abs() < c.width / 2.0 && o.abs() < c.depth / 2.0
+    };
+    let l = (w.to[0] - w.from[0]).hypot(w.to[1] - w.from[1]);
+    if l <= 0.0 {
+        return;
+    }
+    let u = [(w.to[0] - w.from[0]) / l, (w.to[1] - w.from[1]) / l];
+    let at = |from: [f64; 2], t: f64| [from[0] + u[0] * t, from[1] + u[1] * t];
+    let inside = |w: &WallFound, p: [f64; 2]| body(w, p).into_iter().any(holds);
+    // How far along from `from` (towards `to`, or back) the wall runs out of the column, in steps of 10 mm.
+    let out_of = |w: &WallFound, from: [f64; 2], sign: f64| {
+        (0..=((l - 100.0) / 10.0).max(0.0) as usize).map(|k| k as f64 * 10.0).find(|t| !inside(w, at(from, sign * t)))
+    };
+    if inside(w, w.to)
+        && let Some(t) = out_of(w, w.to, -1.0).filter(|t| *t > 0.0)
+    {
+        w.to = at(w.to, -t);
+    }
+    let l = (w.to[0] - w.from[0]).hypot(w.to[1] - w.from[1]);
+    if inside(w, w.from)
+        && l > 100.0
+        && let Some(t) = out_of(w, w.from, 1.0).filter(|t| *t > 0.0)
+    {
+        w.from = at(w.from, t);
+    }
+}
+
 /// Where the axes of `a` and `b` cross, as how far along each: none for walls near parallel.
 fn crossing(a: &Making, b: &Making) -> Option<(f64, f64)> {
     let ((na, da), (nb, db)) = (axes(a.angle), axes(b.angle));
@@ -1185,7 +1321,8 @@ fn kept(walls: &[Making], fits: impl Fn(&Making) -> Option<&'static str>) -> Vec
     let mut order: Vec<usize> = (0..walls.len()).collect();
     order.sort_by(|&a, &b| {
         let (x, y) = (&walls[a], &walls[b]);
-        y.faces.len().cmp(&x.faces.len()).then(points(y).cmp(&points(x))).then(a.cmp(&b))
+        // One read under a window's glass comes after those read in the band, the parapet's faces only a guess at it.
+        x.glazed.cmp(&y.glazed).then(y.faces.len().cmp(&x.faces.len())).then(points(y).cmp(&points(x))).then(a.cmp(&b))
     });
     for (k, &i) in order.iter().enumerate() {
         if keep[i].is_some() {
@@ -1211,8 +1348,41 @@ fn kept(walls: &[Making], fits: impl Fn(&Making) -> Option<&'static str>) -> Vec
     keep
 }
 
+/// A wall read under a window's glass cut where a wall read in the band runs on along its line: left out if less than
+/// `min_length` is left.
+fn beside_band(walls: &mut [Making], keep: &mut [Option<&'static str>], min_length: f64) {
+    for i in 0..walls.len() {
+        if !walls[i].glazed || keep[i].is_some() {
+            continue;
+        }
+        for j in 0..walls.len() {
+            let (a, b) = (&walls[i], &walls[j]);
+            if j == i || b.glazed || keep[j].is_some() || apart(a.angle, b.angle) > 3.0 {
+                continue;
+            }
+            let same = (a.angle - b.angle).abs() < 90.0 || (a.angle - b.angle).abs() > 270.0;
+            let ob = if same { b.offset } else { -b.offset };
+            let (fb, tb) = if same { (b.from, b.to) } else { (-b.to, -b.from) };
+            let gap = (a.offset - ob).abs() - a.thickness.unwrap_or(THICKNESS) / 2.0 - b.thickness.unwrap_or(THICKNESS) / 2.0;
+            if gap >= 30.0 || tb <= a.from || fb >= a.to {
+                continue;
+            }
+            let w = &mut walls[i];
+            if fb <= w.from {
+                w.from = w.from.max(tb);
+            }
+            if tb >= w.to {
+                w.to = w.to.min(fb);
+            }
+        }
+        if walls[i].to - walls[i].from < min_length {
+            keep[i] = Some("overlaps a wall seen from more sides or with more points");
+        }
+    }
+}
+
 /// Each end of each wall moved to where its axis meets the axis of a wall it runs into, within half their thicknesses and
-/// [`JOIN`]: corners and junctions closed.
+/// [`JOIN`] ([`CORNER`] where the other wall ends there too): corners and junctions closed.
 fn join(walls: &mut [Making]) {
     for i in 0..walls.len() {
         for end in [false, true] {
@@ -1227,6 +1397,12 @@ fn join(walls: &mut [Making]) {
                 let (ta, tb) = (a.thickness.unwrap_or(THICKNESS), b.thickness.unwrap_or(THICKNESS));
                 let reach_a = tb / 2.0 + JOIN;
                 let reach_b = ta / 2.0 + JOIN;
+                // A corner: the other wall ends where they'd meet too, so the end may be farther from it, where its face
+                // was in shadow or hidden by what stood in the corner. Not one read under a window, which ends at its jamb.
+                // It only lengthens a wall, never cuts one back.
+                let beyond = if end { along >= here } else { along <= here };
+                let corner = beyond && !a.glazed && (on_other - b.from).abs().min((on_other - b.to).abs()) <= reach_b;
+                let reach_a = if corner { tb / 2.0 + CORNER } else { reach_a };
                 if (along - here).abs() <= reach_a
                     && on_other >= b.from - reach_b
                     && on_other <= b.to + reach_b
@@ -1318,6 +1494,25 @@ pub fn walls(
         let found = faces(&up, &low, angle, spacing, min_length, band.1 - band.0);
         making.extend(pair(&found, &all, &under));
     }
+    // How bright the scan's wall faces are, in the middle: a face seen from one side whose points are faint against them
+    // is glass, or what a pane of glass mirrors.
+    let bright = median(&mut up.iter().filter_map(|u| u.lit.map(f64::from)).collect::<Vec<f64>>());
+    let faint = |w: &Making| {
+        let (sum, n) =
+            w.faces.iter().filter_map(|f| f.lit.map(|l| (l * f.points as f64, f.points))).fold((0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        w.faces.len() < 2 && bright.is_some_and(|b| n > 0 && sum / (n as f64) < b * FAINT)
+    };
+    // A window's glass: the wall it stands in read under it, from its parapet's two faces.
+    if !low.is_empty() && making.iter().any(faint) {
+        let sills: Vec<Face> = dirs.iter().flat_map(|&a| faces(&low, &[], a, spacing, min_length, low_band.1 - low_band.0)).collect();
+        for w in &mut making {
+            if faint(w)
+                && let Some(m) = under_window(w, &sills)
+            {
+                *w = m;
+            }
+        }
+    }
     // A face seen from one side that runs on down past the floor is an outer wall's outside: the room it was scanned from
     // is outdoors, the side off the floor, and the wall lies behind it, over the floor.
     if let Some(cells) = &scanned {
@@ -1380,6 +1575,8 @@ pub fn walls(
             Some("a beam on posts: it stands on nothing for most of its length")
         } else if w.posts && length < min_length.max(PILLAR) {
             Some("a pillar or a post: what stands on it stands on nothing between pillars")
+        } else if faint(w) {
+            Some("its points are faint: glass, or what a pane of glass mirrors")
         } else if length < min_length {
             Some("shorter than asked")
         } else if !on_floor {
@@ -1390,6 +1587,8 @@ pub fn walls(
             None
         }
     });
+    let mut keep = keep;
+    beside_band(&mut making, &mut keep, min_length);
     let (mut out, mut dropped): (Vec<WallFound>, Vec<WallFound>) = (Vec::new(), Vec::new());
     for ((w, met), why) in making.iter().zip(sure_thickness).zip(keep) {
         let length = w.to - w.from;
@@ -1420,6 +1619,10 @@ pub fn walls(
             confidence *= 0.8;
             reasons.push("something was scanned in it: a window's recess, or a shelf before a wall");
         }
+        if w.glazed {
+            confidence *= 0.8;
+            reasons.push("its band is a window's glass: read under the window, from its parapet");
+        }
         if w.posts {
             confidence *= 0.5;
             reasons.push("cut where it stands on nothing: over pillars or posts, or a wide opening");
@@ -1449,6 +1652,12 @@ pub fn walls(
         }),
         None => Vec::new(),
     };
+    // A wall's end in a column is pulled back to the column's face: its face ran on along the column's.
+    for w in &mut out {
+        for c in &columns {
+            stop_at(w, c);
+        }
+    }
     Ok(Walls {
         walls: out,
         columns,
