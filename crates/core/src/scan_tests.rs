@@ -754,6 +754,27 @@ fn scan_walls_closes_a_corner_whose_one_wall_was_seen_short_of_it() {
     assert!((west.thickness - 300.0).abs() <= 20.0, "{west:?}");
 }
 
+#[test]
+fn scan_walls_leaves_out_a_face_seen_from_one_side_that_a_wall_runs_on_through() {
+    // Tall cupboards 2600 high along the north wall, 1000 deep on both sides of the partition on x 6000: their fronts, in line
+    // on y 7000, are one face 4 m long that the partition runs on through to the north wall, which no wall's face does.
+    // The north wall is seen from outside too, as the wall the cupboards stand against was.
+    let mut f = flat();
+    f.push(wall(-300.0, 8300.0, 10300.0, 8300.0, 0.0, 5700.0));
+    f.push(wall(4000.0, 7000.0, 8000.0, 7000.0, 0.0, 2600.0));
+    let mut s = Session::new();
+    let pts = points(&f, 20.0);
+    let path = xyz("through", "through.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let walls = proposed(&run(&mut s, "scan_walls", json!({"cloud": id, "level": ground})));
+    let front = walls.iter().find(|w| (w.from[1] - w.to[1]).abs() < 50.0 && (w.from[1] - 7000.0).abs() < 600.0);
+    assert!(front.is_none(), "the cupboards' fronts aren't a wall: {front:?}");
+    let partition = walls.iter().find(|w| (w.from[0] - 6000.0).abs() < 50.0 && (w.to[0] - 6000.0).abs() < 50.0);
+    assert!(partition.is_some_and(|w| w.from[1].max(w.to[1]) >= 8000.0), "the partition stays: {walls:#?}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

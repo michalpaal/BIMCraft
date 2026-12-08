@@ -97,6 +97,8 @@ pub(crate) struct ScanToModel {
     pub(crate) height: f64,
     /// The row the keys act on.
     pub(crate) current: Option<usize>,
+    /// The current row was picked in a view: the list scrolls to it.
+    pub(crate) reveal: bool,
     pub(crate) job: Option<ScanJob>,
     pub(crate) message: Option<(String, bool)>,
     /// Create Levels deletes the project's other levels, but for those something stands on.
@@ -116,10 +118,17 @@ impl ScanToModel {
             walls: Vec::new(),
             height: 2700.0,
             current: None,
+            reveal: false,
             job: None,
             message: None,
             replace_levels: false,
         }
+    }
+
+    /// Makes row `i` the current one, as a click on its proposal in a view does, and scrolls the list to it.
+    pub(crate) fn pick(&mut self, i: usize) {
+        self.current = Some(i);
+        self.reveal = true;
     }
 
     /// The rows of the step shown: how many, and each one's choice.
@@ -627,6 +636,10 @@ impl BimApp {
                                     d.current = Some(i);
                                     show = true;
                                 }
+                                if d.reveal && d.current == Some(i) {
+                                    row.inner.scroll_to_me(Some(egui::Align::Center));
+                                    d.reveal = false;
+                                }
                                 if !w.reasons.is_empty() {
                                     ui.label(RichText::new(w.reasons.join("; ")).small().color(pal().muted));
                                 }
@@ -685,28 +698,11 @@ impl BimApp {
         let bottom = m.elevation(level);
         let top = bottom + d.height;
         for (i, w) in d.walls.iter().enumerate() {
-            let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
-            let l = dx.hypot(dy);
-            if l.is_nan() || l <= 0.0 {
+            let plan = outline(w);
+            let sides = plan.len();
+            if sides < 3 {
                 continue;
             }
-            let n = [-dy / l * w.thickness / 2.0, dx / l * w.thickness / 2.0];
-            // A round column as sixteen sides round its middle; anything else as its rectangle.
-            let plan: Vec<[f64; 2]> = match w.column.filter(|k| k.round) {
-                Some(k) => (0..16)
-                    .map(|i| {
-                        let a = f64::from(i) * std::f64::consts::TAU / 16.0;
-                        [k.at[0] + w.length / 2.0 * a.cos(), k.at[1] + w.length / 2.0 * a.sin()]
-                    })
-                    .collect(),
-                None => vec![
-                    [w.from[0] + n[0], w.from[1] + n[1]],
-                    [w.to[0] + n[0], w.to[1] + n[1]],
-                    [w.to[0] - n[0], w.to[1] - n[1]],
-                    [w.from[0] - n[0], w.from[1] - n[1]],
-                ],
-            };
-            let sides = plan.len();
             let low: Vec<egui::Pos2> = plan.iter().map(|q| screen([q[0], q[1], bottom])).collect();
             let high: Vec<egui::Pos2> = plan.iter().map(|q| screen([q[0], q[1], top])).collect();
             if low.iter().chain(&high).any(|q| !q.is_finite()) {
@@ -745,6 +741,80 @@ impl BimApp {
         }
     }
 
+    /// The proposal clicked at `q` on `level`'s plan: one whose outline holds it or passes within `reach`, the nearest, and of
+    /// those holding it the thinnest, so a wall standing in a thicker one can still be picked.
+    pub(crate) fn scan_proposal_at(&self, level: Id, q: [f64; 2], reach: f64) -> Option<usize> {
+        let d = self.scan_to_model.as_ref()?;
+        if d.step != Step::Walls || d.walls_level != Some(level) {
+            return None;
+        }
+        let mut best: Option<(f64, f64, usize)> = None;
+        for (i, w) in d.walls.iter().enumerate() {
+            let plan = outline(w);
+            if plan.len() < 3 {
+                continue;
+            }
+            let pts: Vec<egui::Pos2> = plan.iter().map(|a| egui::pos2(a[0] as f32, a[1] as f32)).collect();
+            let at = egui::pos2(q[0] as f32, q[1] as f32);
+            let off = if inside(&pts, at) { 0.0 } else { f64::from(edge_distance(&pts, at)) };
+            if off > reach {
+                continue;
+            }
+            let key = (off, w.thickness, i);
+            if best.is_none_or(|b| (key.0, key.1) < (b.0, b.1)) {
+                best = Some(key);
+            }
+        }
+        best.map(|b| b.2)
+    }
+
+    /// The proposal clicked at `at` in the 3D view, where `screen` puts a point and says how near the camera it is (larger is
+    /// nearer, straight across a face's picture, as `Camera::project` gives it): the one whose box's top or side there is
+    /// nearest.
+    pub(crate) fn scan_proposal_at_3d(
+        d: Option<&ScanToModel>,
+        m: &bimcraft_core::model::Model,
+        at: egui::Pos2,
+        screen: &dyn Fn([f64; 3]) -> (egui::Pos2, f64),
+    ) -> Option<usize> {
+        let d = d?;
+        let level = d.walls_level.filter(|_| d.step == Step::Walls)?;
+        let bottom = m.elevation(level);
+        let top = bottom + d.height;
+        let mut best: Option<(f64, usize)> = None;
+        for (i, w) in d.walls.iter().enumerate() {
+            let plan = outline(w);
+            let sides = plan.len();
+            if sides < 3 {
+                continue;
+            }
+            let low: Vec<(egui::Pos2, f64)> = plan.iter().map(|q| screen([q[0], q[1], bottom])).collect();
+            let high: Vec<(egui::Pos2, f64)> = plan.iter().map(|q| screen([q[0], q[1], top])).collect();
+            if low.iter().chain(&high).any(|(q, z)| !q.is_finite() || !z.is_finite()) {
+                continue;
+            }
+            let mut triangles: Vec<[(egui::Pos2, f64); 3]> = (1..sides - 1).map(|j| [high[0], high[j], high[j + 1]]).collect();
+            for j in 0..sides {
+                let k = (j + 1) % sides;
+                triangles.push([low[j], low[k], high[k]]);
+                triangles.push([low[j], high[k], high[j]]);
+            }
+            for z in triangles.iter().filter_map(|t| nearness(t, at)) {
+                if best.is_none_or(|b| z > b.0) {
+                    best = Some((z, i));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Makes proposal `i` the current row, as a click on it in a view does, and scrolls the list to it.
+    pub(crate) fn pick_scan_proposal(&mut self, i: usize) {
+        if let Some(d) = &mut self.scan_to_model {
+            d.pick(i);
+        }
+    }
+
     /// The walls proposed on `level`'s plan, over the scan: each as thick as proposed, coloured by what was said of it or how
     /// sure it is, the current one outlined and numbered.
     pub(crate) fn paint_scan_proposals(&self, p: &Painter, level: Id, screen: &dyn Fn([f64; 2]) -> egui::Pos2) {
@@ -778,4 +848,70 @@ impl BimApp {
             }
         }
     }
+}
+
+/// A proposal's outline on the plan: a round column as sixteen sides round its middle, anything else as its rectangle.
+fn outline(w: &WallRow) -> Vec<[f64; 2]> {
+    let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
+    let l = dx.hypot(dy);
+    if l.is_nan() || l <= 0.0 {
+        return Vec::new();
+    }
+    match w.column.filter(|k| k.round) {
+        Some(k) => (0..16)
+            .map(|i| {
+                let a = f64::from(i) * std::f64::consts::TAU / 16.0;
+                [k.at[0] + w.length / 2.0 * a.cos(), k.at[1] + w.length / 2.0 * a.sin()]
+            })
+            .collect(),
+        None => {
+            let n = [-dy / l * w.thickness / 2.0, dx / l * w.thickness / 2.0];
+            vec![
+                [w.from[0] + n[0], w.from[1] + n[1]],
+                [w.to[0] + n[0], w.to[1] + n[1]],
+                [w.to[0] - n[0], w.to[1] - n[1]],
+                [w.from[0] - n[0], w.from[1] - n[1]],
+            ]
+        }
+    }
+}
+
+/// Whether `at` lies inside the polygon `pts` (even–odd).
+fn inside(pts: &[egui::Pos2], at: egui::Pos2) -> bool {
+    let mut held = false;
+    let mut j = pts.len().wrapping_sub(1);
+    for (i, a) in pts.iter().enumerate() {
+        let Some(b) = pts.get(j) else { return false };
+        if (a.y > at.y) != (b.y > at.y) && at.x < (b.x - a.x) * (at.y - a.y) / (b.y - a.y) + a.x {
+            held = !held;
+        }
+        j = i;
+    }
+    held
+}
+
+/// How far `at` lies from the nearest edge of the polygon `pts`.
+fn edge_distance(pts: &[egui::Pos2], at: egui::Pos2) -> f32 {
+    let mut best = f32::INFINITY;
+    for (i, a) in pts.iter().enumerate() {
+        let Some(b) = pts.get((i + 1) % pts.len()) else { break };
+        let ab = *b - *a;
+        let t = if ab.length_sq() > 0.0 { ((at - *a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+        best = best.min((*a + ab * t).distance(at));
+    }
+    best
+}
+
+/// How near the camera the triangle `t` is where it covers `at`, its corners' nearness weighted by where `at` falls; none
+/// where it doesn't cover `at`.
+fn nearness(t: &[(egui::Pos2, f64); 3], at: egui::Pos2) -> Option<f64> {
+    let [(a, za), (b, zb), (c, zc)] = *t;
+    let area = (b - a).x * (c - a).y - (b - a).y * (c - a).x;
+    if area.abs() < 1e-6 {
+        return None;
+    }
+    let u = ((b - at).x * (c - at).y - (b - at).y * (c - at).x) / area;
+    let v = ((c - at).x * (a - at).y - (c - at).y * (a - at).x) / area;
+    let w = 1.0 - u - v;
+    (u >= 0.0 && v >= 0.0 && w >= 0.0).then(|| f64::from(u) * za + f64::from(v) * zb + f64::from(w) * zc)
 }

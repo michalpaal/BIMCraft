@@ -84,6 +84,9 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     scan has intensities, a face whose points' middle intensity is under a third of the wall faces' is glass, or what a
     pane of glass mirrors (on the test scan, a ghost wall behind the arcade's shop windows), and is left out. Of two
     overlapping walls, the one read in the band, then the one seen from both sides, then the one with more points, is kept.
+    One seen from one side that a wall of two faces runs on through, past its line by 300 mm on both sides and away from
+    its ends, is the front of what stands against a wall (tall cupboards or a boxing on both sides of a partition): a wall's
+    face would have stopped the partition. It is left out (on the test scan, two such fronts by the courtyard wall).
   - **Under a window.** Where the band sees only a window's glass (a faint face, longer than a window the sill bridges),
     the wall it stands in is read under it, in the sill's band (300–700 mm): two lines of faces a wall's thickness apart
     with the glass between them, each along half the glass at least, its pieces broken by radiators or cupboards counted
@@ -110,8 +113,8 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     as columns. On the test scan's ground floor it finds six: four of the arcade's pillars (its corner one too), a post on
     the street and one by a stool, the last two for review to drop. `scan_accept {columns}` builds each of a column type as wide (`Scan 400 x 400`, `Scan Ø300`, or one of the
     project's within 3 mm).
-  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 59 walls in
-    about 12 s, 47 of them seen from both sides, 20 less sure than 80%. Tuned by sections across each doubtful wall against
+  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 57 walls in
+    about 12 s, 47 of them seen from both sides, 18 less sure than 80%. Tuned by sections across each doubtful wall against
     the scan: the exterior walls and partitions are right, those seen from one side lie behind their faces, and none runs
     out of the building. The shop fronts along the arcade are a wall about 360 mm thick with
     windows high in it: the band runs through their frames, so it comes out less sure (something scanned in it). Still to judge in review: a few walls by a lowered ceiling's edge, and a beam's piece in the
@@ -211,7 +214,9 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   view is open, picking a row and each decision keep it and turn it about the current proposal, half way up it.
 - **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
   Shift+A keeps every open one at least 0.8 sure, and Accept All every open one, those dropped staying dropped. The same
-  are buttons. The window is as tall as its list, which scrolls past half the screen.
+  are buttons. The window is as tall as its list, which scrolls past half the screen. A click on a proposal in the plan
+  (with Modify) or in the 3D view (on its box's top or a side, the nearest) makes its row the current one and scrolls the
+  list to it; the scan or the model under it isn't selected.
 - **Delete the other levels**, a check box on the Storeys step, makes Create Levels replace the project's levels (but for
   those something stands on, said after); either way the levels are numbered from the lowest up.
 - **Create N Levels / Create N Walls** (or **Walls and Columns**, when a column was kept) builds what was kept with one `scan_accept`, one undo step, without reading the scan again.

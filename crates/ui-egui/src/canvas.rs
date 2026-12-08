@@ -3096,6 +3096,16 @@ impl BimApp {
             self.flip_pick(i);
             return;
         }
+        // A click on a wall Scan to Model proposes picks its row in the window's list, not the scan under it.
+        if matches!(self.tool, Tool::Modify)
+            && !dragged
+            && let Some(at) = self.clicked_at(&response)
+            && let P2(x, y) = view.mm((at.x - rect.min.x, at.y - rect.min.y))
+            && let Some(i) = self.scan_proposal_at(level, [x, y], f64::from(PICK) / view.scale)
+        {
+            self.pick_scan_proposal(i);
+            return;
+        }
         // A click on a shape point's height label is the label's.
         let on_label = |at: &Pos2| self.shape_label_rects.iter().any(|r| r.contains(*at));
         if let Some(at) = self.clicked_at(&response).filter(|at| !dragged && !writing && !picking && !on_label(at)) {

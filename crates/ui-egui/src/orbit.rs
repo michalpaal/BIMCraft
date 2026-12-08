@@ -3122,6 +3122,14 @@ impl BimApp {
         let click = click.filter(|at| handle_at(&cam, *at).is_none());
         let patched = click.is_some_and(|at| on_patch(&o.picker, &cam, at));
         let click = click.filter(|_| !patched);
+        // A click on a wall Scan to Model proposes picks its row in the window's list, not what stands behind it.
+        let proposal = click.filter(|_| modify && !placement_captured).and_then(|at| {
+            BimApp::scan_proposal_at_3d(self.scan_to_model.as_ref(), &model, at, &|q: P3| (on_screen(&cam, rect, ppp, q), cam.project(q).2))
+        });
+        if let (Some(i), Some(d)) = (proposal, self.scan_to_model.as_mut()) {
+            d.pick(i);
+        }
+        let click = click.filter(|_| proposal.is_none());
         // Shape Editing's clicks are the floor's, not the picture's; one on a height label is the label's.
         let label_rects: Vec<Rect> =
             labels.iter().map(|(at, _, _, text)| crate::shape::label_rect(ui, *at, text).expand2(vec2(18.0, 2.0))).collect();

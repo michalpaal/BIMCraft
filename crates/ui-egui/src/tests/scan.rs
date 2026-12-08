@@ -212,3 +212,51 @@ fn scan_to_model_lists_a_column_among_the_walls_and_builds_it_with_them() {
     assert_eq!(columns, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
     assert_eq!(walls(&h), before + 4);
 }
+
+#[test]
+fn scan_to_model_picks_the_row_of_a_wall_clicked_on_the_plan_or_in_the_3d_view() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "2 Walls");
+    press(&mut h, "Find Walls");
+    wait(&mut h);
+    for _ in 0..5 {
+        h.run();
+    }
+    let window = h.ctx.memory(|m| m.area_rect(egui::Id::new("scan-to-model"))).expect("the window");
+    let middle = |w: &crate::scan::WallRow| [(w.from[0] + w.to[0]) / 2.0, (w.from[1] + w.to[1]) / 2.0];
+    // On the plan: a wall other than the current one, where the window doesn't cover it.
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    let current = d.current;
+    let i = (0..d.walls.len())
+        .find(|&i| {
+            let m = middle(&d.walls[i]);
+            Some(i) != current && !window.contains(h.state().screen(P2(m[0], m[1])))
+        })
+        .expect("a wall the window leaves in sight");
+    let m = middle(&d.walls[i]);
+    click(&mut h, P2(m[0], m[1]));
+    assert_eq!(h.state().scan_to_model.as_ref().unwrap().current, Some(i), "the row of the wall clicked");
+    assert!(h.state().selection.is_empty(), "the scan under it isn't selected: {:?}", h.state().selection);
+    // In the 3D view: another one, clicked on its top.
+    h.state_mut().open_sheet(Sheet::View3D);
+    for _ in 0..20 {
+        h.run();
+    }
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    let height = d.height;
+    let j = (0..d.walls.len())
+        .find(|&j| {
+            let m = middle(&d.walls[j]);
+            j != i && !window.contains(h.state().screen3([m[0], m[1], height]))
+        })
+        .expect("a wall the window leaves in sight");
+    let m = middle(&d.walls[j]);
+    let at = h.state().screen3([m[0], m[1], height]);
+    click_at(&mut h, at);
+    assert_eq!(h.state().scan_to_model.as_ref().unwrap().current, Some(j), "the row of the wall clicked in 3D");
+    assert!(h.state().selection.is_empty(), "{:?}", h.state().selection);
+}
