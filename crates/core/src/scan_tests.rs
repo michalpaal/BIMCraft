@@ -114,11 +114,19 @@ pub(crate) fn points(faces: &[Face], step: f64) -> Vec<[f64; 3]> {
     out
 }
 
-/// A folder of this test's own; the folders of runs over an hour old cleared away, so scans written for tests don't pile up.
+/// A folder of this test's own; those of test runs that have ended cleared away (where the system lists its processes in
+/// `/proc`; elsewhere those over an hour old), so scans written for tests don't pile up.
 fn folder(test: &str) -> PathBuf {
+    let procs = std::path::Path::new("/proc/self").exists();
     for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 3600);
-        if old && e.file_name().to_string_lossy().starts_with("bimcraft-scan-") {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix("bimcraft-scan-").and_then(|r| r.split('-').next()) else { continue };
+        let ended = if procs {
+            pid != std::process::id().to_string() && !std::path::Path::new("/proc").join(pid).exists()
+        } else {
+            e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 3600)
+        };
+        if ended {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
