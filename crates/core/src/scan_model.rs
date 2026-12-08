@@ -1423,6 +1423,34 @@ fn run_through(walls: &[Making], keep: &mut [Option<&'static str>]) {
     }
 }
 
+/// How near a wall a face seen from one side stands, mm between them, for there to be no passage between them: what hangs or
+/// stands before the wall (a curtain, a blind, a screen, a cupboard), not a wall of its own.
+const PASSAGE: f64 = 600.0;
+
+/// A wall seen from one side whose face stands before a wall of two faces, parallel and nearer it than [`PASSAGE`], along it
+/// all its length: left out.
+fn before_wall(walls: &[Making], keep: &mut [Option<&'static str>]) {
+    for (i, a) in walls.iter().enumerate() {
+        let [face] = a.faces.as_slice() else { continue };
+        if a.glazed || keep[i].is_some() {
+            continue;
+        }
+        let near = walls.iter().enumerate().any(|(j, b)| {
+            if j == i || b.faces.len() < 2 || keep[j].is_some() || apart(a.angle, b.angle) > 3.0 {
+                return false;
+            }
+            let same = (a.angle - b.angle).abs() < 90.0 || (a.angle - b.angle).abs() > 270.0;
+            let ob = if same { b.offset } else { -b.offset };
+            let (fb, tb) = if same { (b.from, b.to) } else { (-b.to, -b.from) };
+            let gap = (face.offset - ob).abs() - b.thickness.unwrap_or(THICKNESS) / 2.0;
+            gap < PASSAGE && a.from >= fb - JOIN && a.to <= tb + JOIN
+        });
+        if near {
+            keep[i] = Some("it hangs or stands close before a wall: a curtain, a blind, a screen or a cupboard");
+        }
+    }
+}
+
 /// Each end of each wall moved to where its axis meets the axis of a wall it runs into, within half their thicknesses and
 /// [`JOIN`] ([`CORNER`] where the other wall ends there too): corners and junctions closed.
 fn join(walls: &mut [Making]) {
@@ -1634,6 +1662,7 @@ pub fn walls(
     let mut keep = keep;
     beside_band(&mut making, &mut keep, min_length);
     run_through(&making, &mut keep);
+    before_wall(&making, &mut keep);
     let (mut out, mut dropped): (Vec<WallFound>, Vec<WallFound>) = (Vec::new(), Vec::new());
     for ((w, met), why) in making.iter().zip(sure_thickness).zip(keep) {
         let length = w.to - w.from;

@@ -795,6 +795,27 @@ fn scan_walls_leaves_out_a_stair_s_riser_that_stands_only_a_step_high_in_the_ban
     assert!(riser.is_none(), "a riser isn't a wall: {riser:?}");
 }
 
+#[test]
+fn scan_walls_leaves_out_a_curtain_hanging_close_before_a_wall() {
+    // A curtain 1.5 m wide hangs 450 in front of the south wall's window, from under the ceiling to 900 over the floor: a face
+    // seen from one side, too near the wall to pass between them, and along it all its length. Its rail's pelmet, between
+    // it and the wall, keeps it from being taken for the wall's other face.
+    let mut f = flat();
+    f.push(wall(2000.0, 450.0, 3500.0, 450.0, 900.0, 2650.0));
+    f.push(wall(2000.0, 250.0, 3500.0, 250.0, 2450.0, 2650.0));
+    let mut s = Session::new();
+    let pts = points(&f, 20.0);
+    let path = xyz("curtain", "curtain.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let walls = proposed(&run(&mut s, "scan_walls", json!({"cloud": id, "level": ground})));
+    let curtain = walls.iter().find(|w| (w.from[1] - w.to[1]).abs() < 50.0 && w.from[1] > 200.0 && w.from[1] < 800.0);
+    assert!(curtain.is_none(), "a curtain isn't a wall: {curtain:?}");
+    let south = walls.iter().find(|w| (w.from[1] - w.to[1]).abs() < 50.0 && (w.from[1] + 150.0).abs() < 60.0);
+    assert!(south.is_some_and(|w| (w.thickness - 300.0).abs() <= 20.0), "the south wall stays: {walls:#?}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();
