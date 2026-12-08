@@ -87,6 +87,9 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     One seen from one side that a wall of two faces runs on through, past its line by 300 mm on both sides and away from
     its ends, is the front of what stands against a wall (tall cupboards or a boxing on both sides of a partition): a wall's
     face would have stopped the partition. It is left out (on the test scan, two such fronts by the courtyard wall).
+    A wall's tallest face stands through 300 mm of the band at least (two thirds of a lower band), its points' heights
+    counted in steps of 50 mm: one only a step high is a stair's riser or a shelf's edge, and is left out (on the test
+    scan, a riser of the flight up to the first floor, under the stairs).
   - **Under a window.** Where the band sees only a window's glass (a faint face, longer than a window the sill bridges),
     the wall it stands in is read under it, in the sill's band (300–700 mm): two lines of faces a wall's thickness apart
     with the glass between them, each along half the glass at least, its pieces broken by radiators or cupboards counted
@@ -113,8 +116,8 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     as columns. On the test scan's ground floor it finds six: four of the arcade's pillars (its corner one too), a post on
     the street and one by a stool, the last two for review to drop. `scan_accept {columns}` builds each of a column type as wide (`Scan 400 x 400`, `Scan Ø300`, or one of the
     project's within 3 mm).
-  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 57 walls in
-    about 12 s, 47 of them seen from both sides, 18 less sure than 80%. Tuned by sections across each doubtful wall against
+  - **On the test scan's ground floor** (two blocks, about 400 m² together), it reads 20 mm apart and proposes 56 walls in
+    about 12 s, 47 of them seen from both sides, 17 less sure than 80%. Tuned by sections across each doubtful wall against
     the scan: the exterior walls and partitions are right, those seen from one side lie behind their faces, and none runs
     out of the building. The shop fronts along the arcade are a wall about 360 mm thick with
     windows high in it: the band runs through their frames, so it comes out less sure (something scanned in it). Still to judge in review: a few walls by a lowered ceiling's edge, and a beam's piece in the

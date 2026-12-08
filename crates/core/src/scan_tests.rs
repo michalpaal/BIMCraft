@@ -775,6 +775,26 @@ fn scan_walls_leaves_out_a_face_seen_from_one_side_that_a_wall_runs_on_through()
     assert!(partition.is_some_and(|w| w.from[1].max(w.to[1]) >= 8000.0), "the partition stays: {walls:#?}");
 }
 
+#[test]
+fn scan_walls_leaves_out_a_stair_s_riser_that_stands_only_a_step_high_in_the_band() {
+    // A flight up to the floor above, of which one riser, 170 high and 1.5 m wide, stands in the band over the doors: a face
+    // seen from one side, long enough, but no taller than a step. The flight's sloping underside runs under it, so it stands
+    // on something as a wall does.
+    let mut f = flat();
+    f.push(wall(2000.0, 2000.0, 3500.0, 2000.0, 2300.0, 2470.0));
+    f.push(level(2000.0, 2000.0, 3500.0, 2280.0, 2470.0));
+    f.push(face([2000.0, 500.0, 650.0], [1500.0, 0.0, 0.0], [0.0, 1800.0, 1500.0]));
+    let mut s = Session::new();
+    let pts = points(&f, 20.0);
+    let path = xyz("riser", "riser.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels()[0].0;
+    let walls = proposed(&run(&mut s, "scan_walls", json!({"cloud": id, "level": ground})));
+    let riser = walls.iter().find(|w| (w.from[1] - w.to[1]).abs() < 50.0 && (w.from[1] - 2000.0).abs() < 400.0);
+    assert!(riser.is_none(), "a riser isn't a wall: {riser:?}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

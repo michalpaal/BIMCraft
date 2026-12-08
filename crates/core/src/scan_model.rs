@@ -395,6 +395,11 @@ const FILLED_SHARE: f64 = 0.3;
 /// Two faces this near (mm) and running together this long (mm) are a wall even with something between them.
 const FULL_THICK: f64 = 450.0;
 const FULL_LENGTH: f64 = 1500.0;
+/// The steps of height a face's points are counted in, mm.
+const TALL_STEP: f64 = 50.0;
+/// A wall's tallest face stands through this much of the band's height at least, mm (two thirds of a band lower than
+/// that): a face only a step high (a riser 150–200) is a stair's riser or a shelf's edge.
+const TALL: f64 = 300.0;
 /// A wall open under its band for more than this share of its length stands on nothing at all: a downstand beam's side or a
 /// lowered ceiling's edge, seen in the band as a face.
 const HANGS: f64 = 0.85;
@@ -494,6 +499,8 @@ pub struct Walls {
 #[derive(Clone, Copy)]
 struct Upright {
     at: [f64; 2],
+    /// Its height, the model's, mm.
+    z: f64,
     angle: f64,
     /// Its intensity, 0 to 255 over the scan's range, if the scan has them.
     lit: Option<u8>,
@@ -522,18 +529,19 @@ fn uprights(
     let normals = fit::normals(&points, spacing * 3.0);
     let place = model.cloud_place(pc);
     let turn = pc.angle;
-    let at: Vec<[f64; 2]> = points.iter().map(|p| place(*p)).map(|p| [p[0], p[1]]).collect();
+    let placed: Vec<[f64; 3]> = points.iter().map(|p| place(*p)).collect();
+    let at: Vec<[f64; 2]> = placed.iter().map(|p| [p[0], p[1]]).collect();
     // What isn't a floor or a ceiling: what a wall's inside must be clear of.
     let all: Vec<[f64; 2]> =
         at.iter().zip(&normals).filter(|(_, n)| n.is_none_or(|n| n.normal[2].abs() < LEVEL)).map(|(p, _)| *p).collect();
-    let up = at
+    let up = placed
         .iter()
         .zip(&normals)
         .zip(&lit)
-        .filter_map(|((at, n), lit)| {
+        .filter_map(|((p, n), lit)| {
             let n = n.as_ref().filter(|n| n.normal[2].abs() <= STANDS && n.curvature <= FACE_FLAT)?;
             let angle = (f64::from(n.normal[1]).atan2(f64::from(n.normal[0])).to_degrees() + turn).rem_euclid(180.0);
-            Some(Upright { at: *at, angle, lit: *lit })
+            Some(Upright { at: [p[0], p[1]], z: p[2], angle, lit: *lit })
         })
         .collect();
     Ok((up, all))
@@ -589,6 +597,9 @@ struct Face {
     rms: f64,
     /// Its points' middle intensity, if the scan has them.
     lit: Option<f64>,
+    /// How much of the band's height its points cover, mm, in steps of [`TALL_STEP`]: a wall's face stands through the band,
+    /// a stair's riser or a shelf's edge only a step high in it.
+    tall: f64,
 }
 
 /// The unit normal and the unit direction along a face whose normal lies `angle` degrees from east.
@@ -605,8 +616,8 @@ fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
 /// break off for longer than [`GAP`], unless `low`'s points (the sill under a window) bridge the break.
 fn faces(up: &[Upright], low: &[Upright], angle: f64, spacing: f64, min_length: f64, band: f64) -> Vec<Face> {
     let (n, d) = axes(angle);
-    let mine: Vec<(f64, f64, Option<u8>)> =
-        up.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d), u.lit)).collect();
+    let mine: Vec<(f64, f64, Option<u8>, f64)> =
+        up.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d), u.lit, u.z)).collect();
     let sills: Vec<(f64, f64)> = low.iter().filter(|u| apart(u.angle, angle) <= TURN).map(|u| (dot(u.at, n), dot(u.at, d))).collect();
     let (Some(lo), Some(hi)) = (mine.iter().map(|p| p.0).reduce(f64::min), mine.iter().map(|p| p.0).reduce(f64::max)) else {
         return Vec::new();
@@ -637,7 +648,7 @@ fn faces(up: &[Upright], low: &[Upright], angle: f64, spacing: f64, min_length: 
         let mut sill: Vec<f64> = sills.iter().filter(|p| (p.0 - offset).abs() <= FACE_BAND).map(|p| p.1).collect();
         sill.sort_by(f64::total_cmp);
         for (from, to) in runs(&along, &sill) {
-            let here = |p: &&(f64, f64, Option<u8>)| (p.0 - offset).abs() <= FACE_BAND && p.1 >= from && p.1 <= to;
+            let here = |p: &&(f64, f64, Option<u8>, f64)| (p.0 - offset).abs() <= FACE_BAND && p.1 >= from && p.1 <= to;
             let on: Vec<f64> = mine.iter().filter(here).map(|p| p.0).collect();
             let lit = median(&mut mine.iter().filter(here).filter_map(|p| p.2.map(f64::from)).collect::<Vec<f64>>());
             let length = to - from;
@@ -646,7 +657,9 @@ fn faces(up: &[Upright], low: &[Upright], angle: f64, spacing: f64, min_length: 
                 continue;
             }
             let rms = (on.iter().map(|o| (o - offset).powi(2)).sum::<f64>() / on.len().max(1) as f64).sqrt();
-            out.push(Face { angle, offset, from, to, points: on.len(), rms, lit });
+            let steps: HashSet<i64> = mine.iter().filter(here).map(|p| (p.3 / TALL_STEP).floor() as i64).collect();
+            let tall = steps.len() as f64 * TALL_STEP;
+            out.push(Face { angle, offset, from, to, points: on.len(), rms, lit, tall });
         }
     }
     out
@@ -1610,6 +1623,8 @@ pub fn walls(
             Some("shorter than asked")
         } else if !on_floor {
             Some("not over the storey's floor")
+        } else if !w.glazed && w.faces.iter().map(|f| f.tall).fold(0.0, f64::max) < TALL.min((band.1 - band.0) * 2.0 / 3.0) {
+            Some("it stands only a step high in the band: a stair's riser or a shelf's edge")
         } else if w.faces.len() < 2 && length < 1000.0 {
             Some("seen from one side and under a metre long")
         } else {
