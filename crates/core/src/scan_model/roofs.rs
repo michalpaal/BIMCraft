@@ -53,6 +53,8 @@ const SLIVER: f64 = 300.0;
 /// its top lies.
 const BESIDE: f64 = 1000.0;
 const BELOW: f64 = 1000.0;
+/// The most a terrace, a balcony or a canopy covers, m², and at most half the roof beside it: more is a lower building's roof.
+const TERRACE: f64 = 60.0;
 /// How much more a plane's cells' hull may cover than they do to be its outline.
 const HULL: f64 = 1.35;
 /// The most edges a plane's laid outline may have before it is simplified more: a roof's plane has a few.
@@ -61,6 +63,10 @@ const MOST_EDGES: usize = 12;
 const MEET: usize = 3;
 /// A plane sloping less than this is flat, degrees.
 const FLAT: f64 = 5.0;
+/// How sharp an outline's corner may turn back, degrees: sharper is a spike, left out.
+const SPIKE: f64 = 20.0;
+/// How far a flat roof's top may fall to its drains, mm, and still be one level roof.
+const FALLS: f64 = 600.0;
 /// The outline is simplified to within this of its cells' edges, mm.
 const SIMPLIFY: f64 = 150.0;
 /// An edge within this of a roof's direction is laid along it, degrees.
@@ -283,7 +289,9 @@ fn terraces(found: &mut [RoofFound]) {
     let flagged: Vec<usize> = (0..found.len())
         .filter(|&i| {
             let a = &found[i];
-            a.kind == "flat" && found.iter().enumerate().any(|(j, b)| j != i && b.eave - a.eave >= BELOW && near(a, b))
+            a.kind == "flat"
+                && a.area <= TERRACE
+                && found.iter().enumerate().any(|(j, b)| j != i && b.eave - a.eave >= BELOW && a.area * 2.0 <= b.area && near(a, b))
         })
         .collect();
     for i in flagged {
@@ -753,7 +761,7 @@ fn describe_plane(i: usize, region: &HashMap<Cell, usize>, patches: &[Patch], ce
     }
     let snapped_ring = [1.0, 2.0, 4.0, 8.0]
         .into_iter()
-        .map(|k| snapped(&simplify(&ring, SIMPLIFY * k), &dirs))
+        .map(|k| despiked(snapped(&simplify(&ring, SIMPLIFY * k), &dirs)))
         .filter(|b| b.len() <= MOST_EDGES)
         .chain([4.0, 2.0, 1.0].into_iter().map(|k| simplify(&ring, SIMPLIFY * k)))
         .find(|b| simple(b))?;
@@ -949,7 +957,7 @@ fn describe(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) ->
     let directions = directions(&parts, &outline);
     let boundary = [1.0, 2.0, 4.0]
         .into_iter()
-        .map(|k| snapped(&simplify(&ring, SIMPLIFY * k), &directions))
+        .map(|k| despiked(snapped(&simplify(&ring, SIMPLIFY * k), &directions)))
         .find(|b| simple(b))
         .or_else(|| simple(&outline).then(|| outline.clone()))?;
     let owner: HashMap<Cell, usize> = parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| (*c, i))).collect();
@@ -1047,7 +1055,7 @@ fn describe(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) ->
     }
     let mut reasons = Vec::new();
     let mut confidence: f64 = 1.0;
-    if spread > UNEVEN {
+    if spread > if flat { FALLS } else { UNEVEN } {
         reasons.push("its eaves stand at different heights: built level, at their middle");
         confidence *= 0.6;
     }
@@ -1365,7 +1373,28 @@ fn simplify(ring: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
             stack.push((worst.1, b));
         }
     }
-    ring.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect()
+    let kept: Vec<[f64; 2]> = ring.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect();
+    despiked(kept)
+}
+
+/// `ring` without its spikes: each corner turning back sharper than [`SPIKE`] degrees (a finger of cells out of the roof or a
+/// slit into it, a few cells wide) left out, again until none is.
+fn despiked(mut ring: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let sharp = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        let (u, v) = ([a[0] - b[0], a[1] - b[1]], [c[0] - b[0], c[1] - b[1]]);
+        let (lu, lv) = (u[0].hypot(u[1]), v[0].hypot(v[1]));
+        lu <= 0.0 || lv <= 0.0 || ((u[0] * v[0] + u[1] * v[1]) / (lu * lv)).clamp(-1.0, 1.0).acos().to_degrees() < SPIKE
+    };
+    let mut changed = true;
+    while changed && ring.len() > 3 {
+        changed = false;
+        let n = ring.len();
+        if let Some(i) = (0..n).find(|&i| sharp(ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n])) {
+            ring.remove(i);
+            changed = true;
+        }
+    }
+    ring
 }
 
 /// The directions a roof's edges run in, degrees (0 to 90, each with its square): its sloping planes' falls, or its longest
@@ -1601,6 +1630,51 @@ mod tests {
         if let Err(e) = folded_follows(x, &top, 110.0) {
             panic!("{e}: {x:#?}");
         }
+    }
+
+    #[test]
+    fn a_flat_roof_falling_to_its_drains_is_one_flat_roof_and_sure() {
+        // 20 by 16 m at 8000, falling 3% from its edges to a drain in its middle: four planes, under 2° each.
+        let rect = [0.0, 0.0, 20_000.0, 16_000.0];
+        let t = with_ground(tops(rect, |x, y| 8000.0 + 0.03 * ((x - 10_000.0).abs() + (y - 8000.0).abs())), rect);
+        let r = from_tops(&t, 2.0, None);
+        assert_eq!(r.roofs.len(), 1, "{:#?}", r.roofs);
+        let x = &r.roofs[0];
+        assert_eq!(x.kind, "flat", "{x:#?}");
+        assert!(x.confidence >= 0.99 && x.reasons.is_empty(), "{x:#?}");
+    }
+
+    #[test]
+    fn an_outline_s_thin_spike_is_left_out() {
+        // A square 10 m across with a spike 3 m long and 100 mm wide out of its east side.
+        let ring = [
+            [0.0, 0.0],
+            [10_000.0, 0.0],
+            [10_000.0, 5000.0],
+            [13_000.0, 5050.0],
+            [10_000.0, 5100.0],
+            [10_000.0, 10_000.0],
+            [0.0, 10_000.0],
+        ];
+        let out = simplify(&ring, SIMPLIFY);
+        assert!(out.iter().all(|p| p[0] <= 10_000.0 + 1.0), "{out:?}");
+        assert!(simple(&out), "{out:?}");
+        // Laid along its directions too.
+        let out = despiked(snapped(&ring, &[0.0]));
+        assert!(out.iter().all(|p| p[0] <= 10_000.0 + 1.0), "{out:?}");
+    }
+
+    #[test]
+    fn a_lower_building_s_flat_roof_beside_a_higher_one_is_no_terrace() {
+        // Two buildings side by side: one 12 by 10 m at 8000, the other 12 by 10 m at 5000.
+        let a = [0.0, 0.0, 12_000.0, 10_000.0];
+        let b = [0.0, 10_000.0, 12_000.0, 20_000.0];
+        let mut t = tops(a, |_, _| 8000.0);
+        t.extend(tops(b, |_, _| 5000.0));
+        let t = with_ground(t, [0.0, 0.0, 12_000.0, 20_000.0]);
+        let r = from_tops(&t, 2.0, None);
+        assert_eq!(r.roofs.len(), 2, "{:#?}", r.roofs);
+        assert!(r.roofs.iter().all(|x| x.reasons.is_empty()), "{:#?}", r.roofs);
     }
 
     #[test]

@@ -618,7 +618,7 @@ impl Session {
         Ok(IndexBuilt { name, cloud, reply: r })
     }
 
-    /// What `scan_levels` or `scan_walls` (`id`) with `params` proposes for `model` (opened from `path`, its user's folder of
+    /// What `scan_levels`, `scan_walls` or `scan_roofs` (`id`) with `params` proposes for `model` (opened from `path`, its user's folder of
     /// indexes `index_dir`), never applied: on a session of its own, so a front end can read the scan on a thread of its own,
     /// `progress` saying how far it has got and its Cancel stopping it. The review's choices are built after with `scan_accept`.
     pub fn propose_ahead(
@@ -629,8 +629,8 @@ impl Session {
         params: &Value,
         progress: Option<Arc<crate::progress::Progress>>,
     ) -> Result<Value, String> {
-        if !matches!(id, "scan_levels" | "scan_walls") {
-            return Err(format!("{id}: only scan_levels and scan_walls propose ahead"));
+        if !matches!(id, "scan_levels" | "scan_walls" | "scan_roofs") {
+            return Err(format!("{id}: only scan_levels, scan_walls and scan_roofs propose ahead"));
         }
         let mut params = params.clone();
         if let Some(p) = params.as_object_mut() {

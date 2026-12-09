@@ -469,8 +469,8 @@ pub static ALL: &[Command] = &[
         ui_msg!("Accept Scan Proposals"),
         &[],
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
-         [x, y], width, depth?, angle?, round?}], level?, height?} \
-         builds what a review of `scan_levels` and `scan_walls` kept, without reading the scan again: a level at each elevation \
+         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it]} \
+         builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
          false, every level named by number (`Level 3`) and each new one is named again by its place from the lowest up among \
@@ -479,7 +479,8 @@ pub static ALL: &[Command] = &[
          `top` less `base`), of a wall type as thick (rounded to 5 mm: one of the project's within 3 mm, or a new \
          `Scan <thickness>`); and each column there, `width` along `angle` degrees by `depth`, or round `width` across, of a \
          column type as wide (rounded to 5 mm: one of the project's within 3 mm, or a new `Scan <width> x <depth>` or \
-         `Scan Ø<width>`). Replies `made`, all in one step",
+         `Scan Ø<width>`). Replies `made`, all in one step. Each of `roofs` (each as `scan_roofs` replies it: `level`, `boundary`, `offset`, `slope`, `slopes`, `gables`, \
+         `heights`, `folds`) is built as `scan_roofs` with `apply` builds it",
         scan_accept,
     ),
     edit(
@@ -12224,7 +12225,9 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
             json!({
                 "key": i + 1,
                 "kind": r.kind,
-                "boundary": r.boundary.iter().map(|p| [round(p[0]), round(p[1])]).collect::<Vec<_>>(),
+                // Its outline, heights and folds as found, unrounded: built from them, a millimetre's rounding would bend the
+                // planes they lie in, and every plane change shows as an edge.
+                "boundary": r.boundary,
                 "eave": round(r.eave),
                 "level": level.map(|l| l.0),
                 "offset": round(*offset),
@@ -12239,8 +12242,8 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 "confidence": (r.confidence * 100.0).round() / 100.0,
                 "reasons": r.reasons,
                 "group": r.group.map(|g| g + 1),
-                "heights": r.heights.iter().map(|h| round(*h)).collect::<Vec<f64>>(),
-                "folds": r.folds.iter().map(|f| f.map(|e| e.map(round))).collect::<Vec<_>>(),
+                "heights": r.heights,
+                "folds": r.folds,
                 "group_kind": r.group_kind,
             })
         })
@@ -12254,62 +12257,106 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
             return Err(bad(c, format!("`apply`: {k} is no roof's key (1 to {most})")));
         }
         let mut made = Vec::new();
-        for (i, (r, (level, slope, offset))) in found.roofs.iter().zip(&built).enumerate() {
+        for (i, r) in roofs.iter().enumerate() {
             if keys.as_ref().is_some_and(|k| !k.contains(&(i as u64 + 1))) {
                 continue;
             }
-            let Some(level) = level else { return Err(bad(c, "the project has no level to stand a roof on")) };
-            // Each sloping edge's own slope, the others gables; a flat roof flat.
-            let mut q = json!({"level": level.0, "boundary": r.boundary, "offset": offset, "overhang": 0.0, "slope": slope});
-            if *slope > 0.0 {
-                q["slopes"] = json!(r.slopes);
-                q["gables"] = json!(r.gables);
+            if r["level"].is_null() {
+                return Err(bad(c, "the project has no level to stand a roof on"));
             }
-            if !r.heights.is_empty() {
-                q["slope"] = json!(0.0);
-                q.as_object_mut().map(|o| (o.remove("slopes"), o.remove("gables")));
-            }
-            let reply = roof(s, &q)?;
-            let Some(made_id) = reply["id"].as_u64() else { continue };
-            if !r.heights.is_empty() {
-                // Its corners raised to their heights, and its folds' ends, which it folds along; if the folds can't be
-                // drawn, its corners alone.
-                let lowest = r.heights.iter().copied().fold(f64::INFINITY, f64::min);
-                let mut points: Vec<Value> = r.boundary.iter().zip(&r.heights).map(|(at, z)| json!({"at": at, "z": z - lowest})).collect();
-                let corners = points.clone();
-                let mut taken: Vec<[f64; 2]> = r.boundary.clone();
-                for f in &r.folds {
-                    for e in f {
-                        if !taken.iter().any(|c| (c[0] - e[0]).hypot(c[1] - e[1]) < 2.0) {
-                            taken.push([e[0], e[1]]);
-                            points.push(json!({"at": [e[0], e[1]], "z": e[2] - lowest}));
-                        }
-                    }
-                }
-                let lines: Vec<Value> = r.folds.iter().map(|[a, b]| json!({"a": [a[0], a[1]], "b": [b[0], b[1]]})).collect();
-                // A shape it can't have (folds crossing, a point on another's line) is left for the next: the corners
-                // alone, then none, so one roof's never stops the others being built.
-                let shape_ok = |s: &Session| match s.model.elements.get(made_id) {
-                    Some(Element::Roof(built)) => s.model.roof_shape_ok("", built).is_ok() && s.model.roof_pieces(built).is_ok(),
-                    _ => false,
-                };
-                let tries = [json!({"id": made_id, "points": points, "lines": lines}), json!({"id": made_id, "points": corners})];
-                let mut shaped = false;
-                for t in &tries {
-                    if edit_shape(s, t).is_ok() && shape_ok(s) {
-                        shaped = true;
-                        break;
-                    }
-                }
-                if !shaped {
-                    reset_shape(s, &json!({"id": made_id}))?;
-                }
-            }
-            made.push(made_id);
+            made.push(scan_roof(s, c, r)?);
         }
         out["made"] = json!(made);
     }
     Ok(out)
+}
+
+/// A roof as `scan_roofs` proposes it (`level`, `boundary`, `offset`, `slope`, and `slopes` and `gables`, or `heights` and
+/// `folds`), built: of the project's roof type, by footprint; one raised to its corners' heights a flat roof whose corners
+/// are raised and which folds along its folds, or, where that shape can't hold, its corners alone, else flat, so one roof
+/// never stops the others being built. Its id.
+fn scan_roof(s: &mut Session, c: &str, r: &Value) -> Result<u64, String> {
+    let level = level_param(c, &s.model, r, "level")?;
+    let level = s.model.elements.id(level).ok_or_else(|| bad(c, "a roof's `level` is no level"))?;
+    let xy = |v: &Value| -> Option<[f64; 2]> {
+        match v.as_array().map(Vec::as_slice) {
+            Some([x, y]) => {
+                let (x, y) = (x.as_f64()?, y.as_f64()?);
+                (x.is_finite() && y.is_finite() && x.abs() <= MAX_COORD && y.abs() <= MAX_COORD).then_some([x, y])
+            }
+            _ => None,
+        }
+    };
+    let list = |k: &str| r.get(k).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let boundary: Vec<[f64; 2]> =
+        list("boundary").iter().map(xy).collect::<Option<_>>().filter(|b: &Vec<[f64; 2]>| (3..=MAX_POINTS).contains(&b.len())).ok_or_else(
+            || bad(c, format!("a roof's `boundary` is 3 or more [x, y] points, mm, got {}", r.get("boundary").unwrap_or(&Value::Null))),
+        )?;
+    let number = |v: &Value| v.as_f64().filter(|z| z.is_finite() && z.abs() <= MAX_COORD);
+    let heights: Vec<f64> = list("heights")
+        .iter()
+        .map(number)
+        .collect::<Option<_>>()
+        .ok_or_else(|| bad(c, "a roof's `heights` are mm, one for each corner of its boundary"))?;
+    if !heights.is_empty() && heights.len() != boundary.len() {
+        return Err(bad(c, format!("a roof's `heights` are one for each of its {} corners, got {}", boundary.len(), heights.len())));
+    }
+    let folds: Vec<[[f64; 3]; 2]> = list("folds")
+        .iter()
+        .take(MAX_POINTS)
+        .map(|f| match f.as_array().map(Vec::as_slice) {
+            Some([a, b]) => {
+                let end = |e: &Value| match e.as_array().map(Vec::as_slice) {
+                    Some([x, y, z]) => Some([number(x)?, number(y)?, number(z)?]),
+                    _ => None,
+                };
+                Some([end(a)?, end(b)?])
+            }
+            _ => None,
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| bad(c, "a roof's `folds` are [[x, y, z], [x, y, z]] lines, mm"))?;
+    let offset = r.get("offset").and_then(number).unwrap_or(0.0);
+    let slope = r.get("slope").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
+    let mut q = json!({"level": level, "boundary": boundary, "offset": offset, "overhang": 0.0, "slope": if heights.is_empty() { slope } else { 0.0 }});
+    if heights.is_empty() && slope > 0.0 {
+        for k in ["slopes", "gables"] {
+            if let Some(v) = r.get(k).filter(|v| !absent(Some(v))) {
+                q[k] = v.clone();
+            }
+        }
+    }
+    let reply = roof(s, &q)?;
+    let made = reply["id"].as_u64().ok_or_else(|| bad(c, "the roof was not made"))?;
+    if heights.is_empty() {
+        return Ok(made);
+    }
+    // Its corners raised to their heights, and its folds' ends, which it folds along.
+    let lowest = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut points: Vec<Value> = boundary.iter().zip(&heights).map(|(at, z)| json!({"at": at, "z": z - lowest})).collect();
+    let corners = points.clone();
+    let mut taken = boundary.clone();
+    for f in &folds {
+        for e in f {
+            if !taken.iter().any(|c| (c[0] - e[0]).hypot(c[1] - e[1]) < 2.0) {
+                taken.push([e[0], e[1]]);
+                points.push(json!({"at": [e[0], e[1]], "z": e[2] - lowest}));
+            }
+        }
+    }
+    let lines: Vec<Value> = folds.iter().map(|[a, b]| json!({"a": [a[0], a[1]], "b": [b[0], b[1]]})).collect();
+    // A shape it can't have (folds crossing, a point on another's line) is left for the next: the corners alone, then none.
+    let shape_ok = |s: &Session| match s.model.elements.get(made) {
+        Some(Element::Roof(built)) => s.model.roof_shape_ok("", built).is_ok() && s.model.roof_pieces(built).is_ok(),
+        _ => false,
+    };
+    for t in [json!({"id": made, "points": points, "lines": lines}), json!({"id": made, "points": corners})] {
+        if edit_shape(s, &t).is_ok() && shape_ok(s) {
+            return Ok(made);
+        }
+    }
+    reset_shape(s, &json!({"id": made}))?;
+    Ok(made)
 }
 
 /// A wall a scan showed, from `from` to `to` on `level` and `height` tall, of a wall type `thickness` thick (rounded to 5 mm):
@@ -12472,6 +12519,15 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
                 .ok_or_else(|| bad(c, format!("a wall's `thickness` is 10 to 3000 mm, got {w}")))?;
             made.extend(scan_wall(s, from, to, thickness, level_id, height)?);
         }
+    }
+    let roofs = match p.get("roofs") {
+        v if absent(v) => Vec::new(),
+        Some(Value::Array(v)) if v.len() <= 10_000 => v.clone(),
+        Some(v) => return Err(bad(c, format!("`roofs` is a list of roofs as scan_roofs gives them, at most 10000, got {v}"))),
+        None => Vec::new(),
+    };
+    for r in &roofs {
+        made.push(scan_roof(s, c, r)?);
     }
     let columns = match p.get("columns") {
         v if absent(v) => Vec::new(),

@@ -901,6 +901,53 @@ fn scan_roofs_builds_a_gable_whose_eaves_stand_at_different_heights_as_one_roof_
     assert!((eaves[0] - 3000.0).abs() <= 80.0 && (eaves[3] - 3600.0).abs() <= 80.0, "{eaves:?} {r}");
 }
 
+#[test]
+fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_reading_the_scan_again() {
+    // The same uneven gable: proposed without apply, the review's roof handed to scan_accept.
+    let k = 35_f64.to_radians().tan();
+    let ridge_y = (600.0 / k + 9000.0) / 2.0 - 500.0;
+    let mut f = vec![level(-4000.0, -4000.0, 14_000.0, 12_000.0, 0.0)];
+    for (x0, y0, x1, y1) in
+        [(0.0, 0.0, 10_000.0, 0.0), (10_000.0, 0.0, 10_000.0, 8000.0), (0.0, 8000.0, 10_000.0, 8000.0), (0.0, 0.0, 0.0, 8000.0)]
+    {
+        f.push(wall(x0, y0, x1, y1, 0.0, 3000.0));
+    }
+    f.push(face([-500.0, -500.0, 3000.0], [11_000.0, 0.0, 0.0], [0.0, ridge_y + 500.0, (ridge_y + 500.0) * k]));
+    f.push(face([-500.0, 8500.0, 3600.0], [11_000.0, 0.0, 0.0], [0.0, ridge_y - 8500.0, (8500.0 - ridge_y) * k]));
+    let mut s = Session::new();
+    let pts = points(&f, 40.0);
+    let path = xyz("roof-accept", "uneven.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let mut applied = Session::new();
+    applied.model = s.model.clone();
+    let r = run(&mut s, "scan_roofs", json!({"cloud": id}));
+    let roofs = r["roofs"].as_array().unwrap().clone();
+    assert!(r.get("made").is_none(), "{r}");
+    let built_by = |s: &Session, id: u64| match s.model.elements.get(id) {
+        Some(crate::model::Element::Roof(b)) => (b.boundary.clone(), b.offset, b.shape.points.len(), b.shape.lines.len()),
+        _ => panic!("no roof {id}"),
+    };
+    // Its own cloud gone, so nothing could read the scan again.
+    let before = s.model.elements.len();
+    let a = run(&mut s, "scan_accept", json!({"roofs": roofs}));
+    let made = a["made"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{a}");
+    assert!(s.model.elements.len() > before);
+    let w = run(&mut applied, "scan_roofs", json!({"cloud": id, "apply": true}));
+    let want = built_by(&applied, w["made"][0].as_u64().unwrap());
+    assert_eq!(built_by(&s, made[0].as_u64().unwrap()), want);
+    assert_eq!(want.3, 1, "folds along its ridge");
+    // One undo step takes it away.
+    run(&mut s, "undo", json!({}));
+    assert_eq!(s.model.elements.len(), before);
+    // A roof that's no roof is refused, saying what's wrong.
+    let e = s.execute("scan_accept", &json!({"roofs": [{"boundary": [[0, 0], [1, 1]], "level": roofs[0]["level"]}]})).unwrap_err();
+    assert!(e.contains("`boundary`"), "{e}");
+    let e = s.execute("scan_accept", &json!({"roofs": [{"boundary": roofs[0]["boundary"], "level": roofs[0]["level"], "heights": [1.0]}]}));
+    assert!(e.unwrap_err().contains("`heights`"));
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

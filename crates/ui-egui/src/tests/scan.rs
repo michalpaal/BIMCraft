@@ -260,3 +260,86 @@ fn scan_to_model_picks_the_row_of_a_wall_clicked_on_the_plan_or_in_the_3d_view()
     assert_eq!(h.state().scan_to_model.as_ref().unwrap().current, Some(j), "the row of the wall clicked in 3D");
     assert!(h.state().selection.is_empty(), "{:?}", h.state().selection);
 }
+
+/// A house scanned from above, in metres: the ground round it at 0, and its gable roof over 6 by 5 m, its eaves at 3 m along
+/// y = 0 and y = 5, its ridge along y = 2.5 at 30°.
+fn gabled() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bimcraft-ui-scan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gabled.xyz");
+    let step = 0.05;
+    let k = 30_f64.to_radians().tan();
+    let mut text = String::new();
+    let mut put = |x: f64, y: f64, z: f64| text.push_str(&format!("{x:.3} {y:.3} {z:.3}\n"));
+    for i in 0..=((14.0 / step) as i32) {
+        for j in 0..=((13.0 / step) as i32) {
+            let (x, y) = (-4.0 + f64::from(i) * step, -4.0 + f64::from(j) * step);
+            if (0.0..=6.0).contains(&x) && (0.0..=5.0).contains(&y) {
+                put(x, y, 3.0 + (2.5 - (y - 2.5).abs()) * k);
+            } else {
+                put(x, y, 0.0);
+            }
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn roofs(h: &Harness<BimApp>) -> usize {
+    h.state().session.model.elements.iter().filter(|(_, e)| matches!(e, Element::Roof(_))).count()
+}
+
+#[test]
+fn scan_to_model_proposes_the_roofs_shows_them_on_the_plan_and_builds_the_kept_ones_in_one_step() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": gabled(), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "3 Roofs");
+    let before = roofs(&h);
+    press(&mut h, "Find Roofs");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.roofs.len(), 1, "{:?} {:?}", d.roofs, d.message);
+    assert_eq!(d.roofs[0].kind, "gable", "{:?}", d.roofs);
+    assert_eq!(roofs(&h), before, "nothing built yet");
+    // On the plan: its outline drawn round where it stands, and a click inside it picks its row.
+    for _ in 0..5 {
+        h.run();
+    }
+    let window = h.ctx.memory(|m| m.area_rect(egui::Id::new("scan-to-model"))).expect("the window");
+    let corner = h.state().screen(P2(6000.0, 0.0));
+    assert!(
+        painted_lines(&h).iter().any(|(a, b)| a.distance(corner) < 3.0 || b.distance(corner) < 3.0),
+        "the roof's outline round its corner at {corner:?}"
+    );
+    h.state_mut().scan_to_model.as_mut().unwrap().current = None;
+    let inside = [P2(1000.0, 1000.0), P2(5000.0, 4000.0), P2(3000.0, 2500.0)]
+        .into_iter()
+        .find(|q| !window.contains(h.state().screen(*q)))
+        .expect("a point of the roof the window leaves in sight");
+    click(&mut h, inside);
+    assert_eq!(h.state().scan_to_model.as_ref().unwrap().current, Some(0), "the row of the roof clicked");
+    // `BIMCRAFT_SCAN_DUMP=<folder>` writes the window over the plan and over the 3D view, for a person to look at.
+    if let Ok(folder) = std::env::var("BIMCRAFT_SCAN_DUMP") {
+        std::fs::create_dir_all(&folder).expect("the dump folder");
+        h.run();
+        h.render().expect("a frame").save(std::path::Path::new(&folder).join("roofs-plan.png")).expect("the picture");
+        h.state_mut().open_sheet(Sheet::View3D);
+        for _ in 0..20 {
+            h.run();
+        }
+        h.render().expect("a frame").save(std::path::Path::new(&folder).join("roofs-3d.png")).expect("the picture");
+        let plan = h.state().session.model.levels()[0].0;
+        h.state_mut().open_sheet(Sheet::Plan(plan));
+        h.run();
+    }
+    // Kept and built, one undo step.
+    press(&mut h, "Accept (A)");
+    press(&mut h, "Create 1 Roofs");
+    assert_eq!(roofs(&h), before + 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+    assert_eq!(h.state().scan_to_model.as_ref().unwrap().roofs[0].choice, Choice::Made);
+    h.state_mut().run("undo", json!({}));
+    assert_eq!(roofs(&h), before);
+}

@@ -1,5 +1,5 @@
-//! Scan to Model: a window beside the views that reads a placed scan for its storeys and its walls (`scan_levels`,
-//! `scan_walls`, on a thread of their own with progress and Cancel), lists what they propose least sure first, and lets the
+//! Scan to Model: a window beside the views that reads a placed scan for its storeys, its walls and its roofs (`scan_levels`,
+//! `scan_walls`, `scan_roofs`, on a thread of their own with progress and Cancel), lists what they propose least sure first, and lets the
 //! user keep or drop each (A, R, N; Shift+A keeps every sure one) while the plan shows them over the scan. What was kept is
 //! built by `scan_accept`, one undo step, without reading the scan again ([scan to model](../../docs/areas/scan-to-model.md)).
 
@@ -21,11 +21,12 @@ use crate::{BimApp, Sheet};
 /// How sure a proposal must be for Shift+A (Accept Sure) to keep it.
 pub(crate) const SURE: f64 = 0.8;
 
-/// The two steps, as the window's tabs.
+/// The steps, as the window's tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Step {
     Storeys,
     Walls,
+    Roofs,
 }
 
 /// What the user said of a proposal.
@@ -68,6 +69,40 @@ pub(crate) struct WallRow {
     pub(crate) column: Option<ColumnShape>,
 }
 
+/// A roof `scan_roofs` proposed.
+#[derive(Clone, Debug)]
+pub(crate) struct RoofRow {
+    pub(crate) key: u64,
+    pub(crate) kind: String,
+    /// Its outline in plan, and each corner's height where it's raised to its planes (none for a roof by its slopes).
+    pub(crate) boundary: Vec<[f64; 2]>,
+    pub(crate) heights: Vec<f64>,
+    /// The lines it folds along, each end's height with it.
+    pub(crate) folds: Vec<[[f64; 3]; 2]>,
+    pub(crate) eave: f64,
+    pub(crate) area: f64,
+    pub(crate) slope: f64,
+    pub(crate) confidence: f64,
+    pub(crate) reasons: Vec<String>,
+    pub(crate) choice: Choice,
+    /// The roof as `scan_roofs` replied it, which `scan_accept` builds.
+    pub(crate) proposal: Value,
+}
+
+impl RoofRow {
+    /// Its corners in 3D: at their heights, or a roof by its slopes at its eaves.
+    pub(crate) fn corners(&self) -> Vec<[f64; 3]> {
+        self.boundary.iter().enumerate().map(|(i, c)| [c[0], c[1], self.heights.get(i).copied().unwrap_or(self.eave)]).collect()
+    }
+
+    /// The middle of its outline's corners.
+    fn middle(&self) -> [f64; 2] {
+        let n = self.boundary.len().max(1) as f64;
+        let (x, y) = self.boundary.iter().fold((0.0, 0.0), |a, c| (a.0 + c[0], a.1 + c[1]));
+        [x / n, y / n]
+    }
+}
+
 /// What makes a proposed column, as `scan_accept` takes it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnShape {
@@ -93,6 +128,7 @@ pub(crate) struct ScanToModel {
     pub(crate) level: Option<Id>,
     pub(crate) walls_level: Option<Id>,
     pub(crate) walls: Vec<WallRow>,
+    pub(crate) roofs: Vec<RoofRow>,
     /// How tall the walls are built: the storey's ceiling less its floor, as `scan_walls` said.
     pub(crate) height: f64,
     /// The row the keys act on.
@@ -116,6 +152,7 @@ impl ScanToModel {
             level,
             walls_level: None,
             walls: Vec::new(),
+            roofs: Vec::new(),
             height: 2700.0,
             current: None,
             reveal: false,
@@ -136,6 +173,7 @@ impl ScanToModel {
         match self.step {
             Step::Storeys => self.storeys.iter().map(|s| s.choice).collect(),
             Step::Walls => self.walls.iter().map(|w| w.choice).collect(),
+            Step::Roofs => self.roofs.iter().map(|r| r.choice).collect(),
         }
     }
 
@@ -143,6 +181,7 @@ impl ScanToModel {
         let row = match self.step {
             Step::Storeys => self.storeys.get_mut(i).map(|s| &mut s.choice),
             Step::Walls => self.walls.get_mut(i).map(|w| &mut w.choice),
+            Step::Roofs => self.roofs.get_mut(i).map(|r| &mut r.choice),
         };
         if let Some(choice) = row.filter(|c| **c != Choice::Made) {
             *choice = c;
@@ -183,6 +222,7 @@ impl ScanToModel {
         let sure: Vec<usize> = match self.step {
             Step::Storeys => self.storeys.iter().enumerate().filter(|(_, s)| s.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Walls => self.walls.iter().enumerate().filter(|(_, w)| w.confidence >= SURE).map(|(i, _)| i).collect(),
+            Step::Roofs => self.roofs.iter().enumerate().filter(|(_, r)| r.confidence >= SURE).map(|(i, _)| i).collect(),
         };
         let choices = self.choices();
         for i in sure {
@@ -278,6 +318,51 @@ pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
     rows
 }
 
+/// `scan_roofs`' reply as rows, least sure first.
+pub(crate) fn roof_rows(r: &Value) -> Vec<RoofRow> {
+    let point = |v: &Value| -> Option<Vec<f64>> { v.as_array()?.iter().map(Value::as_f64).collect() };
+    let mut rows: Vec<RoofRow> = r["roofs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| RoofRow {
+            key: x.get("key").and_then(Value::as_u64).unwrap_or(0),
+            kind: x.get("kind").and_then(Value::as_str).unwrap_or_default().to_string(),
+            boundary: x["boundary"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| match point(c).as_deref() {
+                    Some([x, y]) => Some([*x, *y]),
+                    _ => None,
+                })
+                .collect(),
+            heights: x["heights"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect(),
+            folds: x["folds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| match f.as_array().map(Vec::as_slice) {
+                    Some([a, b]) => match (point(a).as_deref(), point(b).as_deref()) {
+                        (Some(&[ax, ay, az]), Some(&[bx, by, bz])) => Some([[ax, ay, az], [bx, by, bz]]),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect(),
+            eave: f(x, "eave"),
+            area: f(x, "area"),
+            slope: f(x, "slope"),
+            confidence: f(x, "confidence"),
+            reasons: reasons(x),
+            choice: Choice::Open,
+            proposal: x.clone(),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.confidence.total_cmp(&b.confidence).then(b.area.total_cmp(&a.area)));
+    rows
+}
+
 /// A proposal's colour on the plan: kept green, dropped grey, open by how sure it is.
 pub(crate) fn ink(choice: Choice, confidence: f64) -> Color32 {
     match choice {
@@ -287,6 +372,17 @@ pub(crate) fn ink(choice: Choice, confidence: f64) -> Color32 {
         Choice::Open if confidence >= SURE => Color32::from_rgb(30, 120, 230),
         Choice::Open if confidence >= 0.5 => Color32::from_rgb(235, 160, 20),
         Choice::Open => Color32::from_rgb(220, 50, 50),
+    }
+}
+
+/// A roof's kind, as `scan_roofs` names it, in words to translate.
+fn roof_kind(kind: &str) -> &'static str {
+    match kind {
+        "flat" => msg!("Flat"),
+        "shed" => msg!("Shed"),
+        "gable" => msg!("Gable"),
+        "hip" => msg!("Hip"),
+        _ => msg!("Complex"),
     }
 }
 
@@ -322,6 +418,7 @@ impl BimApp {
                     return;
                 }
             },
+            Step::Roofs => ("scan_roofs", json!({"cloud": cloud})),
         };
         let progress = Arc::new(Progress::new());
         let (send, answer) = channel();
@@ -368,6 +465,12 @@ impl BimApp {
                     let n = d.walls.len();
                     d.message = Some((tf("{} walls found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
                 }
+                Step::Roofs => {
+                    d.roofs = roof_rows(&r);
+                    d.current = (!d.roofs.is_empty()).then_some(0);
+                    let n = d.roofs.len();
+                    d.message = Some((tf("{} roofs found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                }
             },
             Err(e) => {
                 let e = if e.ends_with(CANCELLED) { t("Cancelled.").to_string() } else { e };
@@ -395,6 +498,10 @@ impl BimApp {
                     .collect();
                 json!({"walls": walls, "columns": columns, "level": d.walls_level, "height": d.height})
             }
+            Step::Roofs => {
+                let roofs: Vec<&Value> = d.roofs.iter().filter(|r| r.choice == Choice::Accept).map(|r| &r.proposal).collect();
+                json!({"roofs": roofs})
+            }
         };
         match self.exec("scan_accept", &params) {
             Ok(r) => {
@@ -410,6 +517,7 @@ impl BimApp {
                         }
                     }
                     Step::Walls => d.walls.iter_mut().filter(|w| w.choice == Choice::Accept).for_each(|w| w.choice = Choice::Made),
+                    Step::Roofs => d.roofs.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
                 }
                 let mut text = tf("{} made, one undo step.", &[&made.to_string()]);
                 if let Some(deleted) = r["deleted"].as_array().filter(|d| !d.is_empty()) {
@@ -424,6 +532,21 @@ impl BimApp {
                 d.message = Some((text, false));
             }
             Err(e) => d.message = Some((e, true)),
+        }
+    }
+
+    /// Shows the current roof: the 3D view turning about it, at its eaves, or the plan shown centred on it.
+    fn scan_show_roof(&mut self, d: &ScanToModel) {
+        let Some(r) = d.current.and_then(|i| d.roofs.get(i)) else { return };
+        let m = r.middle();
+        if self.sheet == Sheet::View3D {
+            if let Some(cam) = self.orbit.camera.as_mut() {
+                cam.target = [m[0], m[1], r.eave];
+            }
+            return;
+        }
+        if let Some(key) = self.plan_key() {
+            self.canvas.centre(key, bimcraft_core::geom::P2(m[0], m[1]));
         }
     }
 
@@ -472,7 +595,9 @@ impl BimApp {
                     });
                 });
                 ui.horizontal(|ui| {
-                    for (step, label) in [(Step::Storeys, msg!("1 Storeys")), (Step::Walls, msg!("2 Walls"))] {
+                    for (step, label) in
+                        [(Step::Storeys, msg!("1 Storeys")), (Step::Walls, msg!("2 Walls")), (Step::Roofs, msg!("3 Roofs"))]
+                    {
                         if ui.selectable_label(d.step == step, t(label)).clicked() && d.step != step {
                             d.step = step;
                             d.current = None;
@@ -515,6 +640,7 @@ impl BimApp {
                         let label = match d.step {
                             Step::Storeys => msg!("Find Storeys"),
                             Step::Walls => msg!("Find Walls"),
+                            Step::Roofs => msg!("Find Roofs"),
                         };
                         if ui.add_enabled(d.cloud.is_some(), egui::Button::new(t(label))).clicked() {
                             find = Some(d.step);
@@ -565,6 +691,7 @@ impl BimApp {
                         Step::Storeys => msg!("Create {} Levels"),
                         Step::Walls if columns => msg!("Create {} Walls and Columns"),
                         Step::Walls => msg!("Create {} Walls"),
+                        Step::Roofs => msg!("Create {} Roofs"),
                     };
                     if ui
                         .add_enabled(
@@ -645,6 +772,40 @@ impl BimApp {
                                 }
                             }
                         }
+                        Step::Roofs => {
+                            for (i, r) in d.roofs.iter().enumerate() {
+                                let mut text = format!(
+                                    "#{}  {}  ·  {} m²  ·  {} {}",
+                                    r.key,
+                                    t(roof_kind(&r.kind)),
+                                    r.area.round(),
+                                    t("eaves"),
+                                    m.units.with_unit(r.eave),
+                                );
+                                if r.slope > 0.0 {
+                                    text.push_str(&format!("  ·  {:.0}°", r.slope));
+                                }
+                                if !r.folds.is_empty() {
+                                    text.push_str(&format!("  ·  {} {}", r.folds.len(), t("folds")));
+                                }
+                                text.push_str(&format!("  ·  {:.0}%", r.confidence * 100.0));
+                                let row = ui.horizontal(|ui| {
+                                    ui.label(RichText::new(t(choice_word(r.choice))).color(ink(r.choice, r.confidence)).strong());
+                                    ui.selectable_label(d.current == Some(i), text)
+                                });
+                                if row.inner.clicked() {
+                                    d.current = Some(i);
+                                    show = true;
+                                }
+                                if d.reveal && d.current == Some(i) {
+                                    row.inner.scroll_to_me(Some(egui::Align::Center));
+                                    d.reveal = false;
+                                }
+                                if !r.reasons.is_empty() {
+                                    ui.label(RichText::new(r.reasons.join("; ")).small().color(pal().muted));
+                                }
+                            }
+                        }
                     },
                 );
                 if let Some((text, error)) = &d.message {
@@ -678,6 +839,9 @@ impl BimApp {
         if show && d.step == Step::Walls {
             self.scan_show(&d);
         }
+        if show && d.step == Step::Roofs {
+            self.scan_show_roof(&d);
+        }
         if open {
             self.scan_to_model = Some(d);
         } else if let Some(job) = d.job {
@@ -694,6 +858,10 @@ impl BimApp {
         screen: &dyn Fn([f64; 3]) -> egui::Pos2,
     ) {
         let Some(d) = d else { return };
+        if d.step == Step::Roofs {
+            paint_roofs(d, p, screen);
+            return;
+        }
         let Some(level) = d.walls_level.filter(|_| d.step == Step::Walls) else { return };
         let bottom = m.elevation(level);
         let top = bottom + d.height;
@@ -745,6 +913,10 @@ impl BimApp {
     /// those holding it the thinnest, so a wall standing in a thicker one can still be picked.
     pub(crate) fn scan_proposal_at(&self, level: Id, q: [f64; 2], reach: f64) -> Option<usize> {
         let d = self.scan_to_model.as_ref()?;
+        if d.step == Step::Roofs {
+            return roof_at(d, egui::pos2(q[0] as f32, q[1] as f32), reach as f32, &|c: [f64; 3]| egui::pos2(c[0] as f32, c[1] as f32))
+                .map(|(_, i)| i);
+        }
         if d.step != Step::Walls || d.walls_level != Some(level) {
             return None;
         }
@@ -778,6 +950,25 @@ impl BimApp {
         screen: &dyn Fn([f64; 3]) -> (egui::Pos2, f64),
     ) -> Option<usize> {
         let d = d?;
+        if d.step == Step::Roofs {
+            // The nearest roof whose outline on the screen holds the click, by how near the camera its corners are.
+            let mut best: Option<(f64, usize)> = None;
+            for (i, r) in d.roofs.iter().enumerate() {
+                let corners: Vec<(egui::Pos2, f64)> = r.corners().into_iter().map(screen).collect();
+                if corners.len() < 3 || corners.iter().any(|(q, z)| !q.is_finite() || !z.is_finite()) {
+                    continue;
+                }
+                let pts: Vec<egui::Pos2> = corners.iter().map(|c| c.0).collect();
+                if !inside(&pts, at) {
+                    continue;
+                }
+                let z = corners.iter().map(|c| c.1).sum::<f64>() / corners.len() as f64;
+                if best.is_none_or(|b| z > b.0) {
+                    best = Some((z, i));
+                }
+            }
+            return best.map(|b| b.1);
+        }
         let level = d.walls_level.filter(|_| d.step == Step::Walls)?;
         let bottom = m.elevation(level);
         let top = bottom + d.height;
@@ -819,6 +1010,10 @@ impl BimApp {
     /// sure it is, the current one outlined and numbered.
     pub(crate) fn paint_scan_proposals(&self, p: &Painter, level: Id, screen: &dyn Fn([f64; 2]) -> egui::Pos2) {
         let Some(d) = &self.scan_to_model else { return };
+        if d.step == Step::Roofs {
+            paint_roofs(d, p, &|q: [f64; 3]| screen([q[0], q[1]]));
+            return;
+        }
         if d.step != Step::Walls || d.walls_level != Some(level) {
             return;
         }
@@ -848,6 +1043,51 @@ impl BimApp {
             }
         }
     }
+}
+
+/// The roofs proposed, through `screen` (a plan's, which leaves out the height, or the 3D view's): each its outline and its
+/// folds, coloured as the walls are, the current one in the accent and numbered.
+fn paint_roofs(d: &ScanToModel, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui::Pos2) {
+    for (i, r) in d.roofs.iter().enumerate() {
+        let corners: Vec<egui::Pos2> = r.corners().into_iter().map(screen).collect();
+        if corners.len() < 3 || corners.iter().any(|q| !q.is_finite()) {
+            continue;
+        }
+        let current = d.current == Some(i);
+        let colour = if current { pal().accent } else { ink(r.choice, r.confidence) };
+        p.add(egui::Shape::closed_line(corners.clone(), Stroke::new(if current { 3.0 } else { 1.5 }, colour)));
+        for f in &r.folds {
+            let (a, b) = (screen(f[0]), screen(f[1]));
+            if a.is_finite() && b.is_finite() {
+                p.line_segment([a, b], Stroke::new(1.0, colour.gamma_multiply(0.7)));
+            }
+        }
+        if current {
+            let n = corners.len() as f32;
+            let at = corners.iter().fold(egui::Pos2::ZERO, |a, q| a + q.to_vec2() / n);
+            p.text(at, Align2::CENTER_CENTER, format!("#{}", r.key), FontId::proportional(13.0), pal().accent);
+        }
+    }
+}
+
+/// The roof proposed under `at`, `screen` putting its corners where `at` is measured: the smallest one holding it, else the
+/// nearest whose outline passes within `reach`. How far off it is, and its row.
+fn roof_at(d: &ScanToModel, at: egui::Pos2, reach: f32, screen: &dyn Fn([f64; 3]) -> egui::Pos2) -> Option<(f32, usize)> {
+    let mut best: Option<(f32, f64, usize)> = None;
+    for (i, r) in d.roofs.iter().enumerate() {
+        let pts: Vec<egui::Pos2> = r.corners().into_iter().map(screen).collect();
+        if pts.len() < 3 {
+            continue;
+        }
+        let off = if inside(&pts, at) { 0.0 } else { edge_distance(&pts, at) };
+        if off > reach {
+            continue;
+        }
+        if best.is_none_or(|b| (off, r.area) < (b.0, b.1)) {
+            best = Some((off, r.area, i));
+        }
+    }
+    best.map(|b| (b.0, b.2))
 }
 
 /// A proposal's outline on the plan: a round column as sixteen sides round its middle, anything else as its rectangle.

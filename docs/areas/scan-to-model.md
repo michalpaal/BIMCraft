@@ -1,8 +1,8 @@
 # Scan to model
 
 > **Status: being built.** The design below is agreed. Built so far: the building blocks (`cloud/query.rs`, `cloud/fit.rs`),
-> `measure` in 3D, `scan_levels` and `scan_walls` (straight walls; `scan_model.rs`), `scan_accept`, and the desktop's Scan to
-> Model window in its first form (below, *The desktop today*). The rest is still the plan, and this page changes as each part
+> `measure` in 3D, `scan_levels` and `scan_walls` (straight walls; `scan_model.rs`), `scan_roofs` (`scan_model/roofs.rs`),
+> `scan_accept`, and the desktop's Scan to Model window in its first form (below, *The desktop today*). The rest is still the plan, and this page changes as each part
 > lands.
 
 A point cloud of an existing building becomes walls, floors, ceilings, doors and windows. The user reviews each one before it
@@ -130,7 +130,8 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   those something stands on (`kept`, each with why); a scan on one moves to the new level nearest, staying where it is. Every
   level named by number and each new one is numbered again from the lowest up among all the levels (`renumber`, on by
   default); a level the user named keeps its name. And each wall (`from`, `to`, `thickness`) on `level`, `height` tall, of a wall type as
-  thick, all in one step. The desktop's window builds through it.
+  thick, and each of `roofs` (each as `scan_roofs` replies it) as `scan_roofs` with `apply` builds it, all in one step. The
+  desktop's window builds through it.
 - <a id="roofs"></a>**`scan_roofs {cloud, spacing?, min_area?, apply?}`.** Finds the roofs over the whole scan.
   **How `scan_roofs` decides** (`scan_model/roofs.rs`):
   - **The top seen from above.** The highest point in each 100 mm cell of plan. The ground is the 2nd percentile of the
@@ -165,14 +166,21 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     along, its lowest edge along its level line its eave, the others gables; narrower than 300 mm on average, a sliver,
     left out.
   - **Terraces.** A flat roof against a higher roof's side (its outline within a metre of the other's, its top a metre or
-    more under the other's eaves) may be a terrace, a balcony or a canopy as well as a lower roof: its confidence is cut to
-    0.6, with the reason, so review sees it first.
+    more under the other's eaves), 60 m² at most and at most half the other, may be a terrace, a balcony or a canopy as well
+    as a lower roof: its confidence is cut to 0.6, with the reason, so review sees it first. A larger one is a lower
+    building's roof.
+  - **Falls and spikes.** A flat roof's planes falling to its drains (each under 5°) are one flat roof, built level at their
+    middle, while its top falls 600 mm at most. An outline's corner turning back sharper than 20° (a finger of cells out of
+    the roof, a slit into it) is left out, after simplifying and after laying it along its directions.
   - **Building it.** A roof by footprint of the project's roof type on the highest level a metre under the eaves, its
     `offset` set so its top lies at the scan's eaves, the slopes per edge and the gables as found; a flat one flat. A
     folded roof (or a plane on its own) is a flat roof whose corners are raised to its `heights` and which folds along its
     `folds` (`edit_shape`): the `roof` command's slopes can't make such a roof, nor reach every part of an outline a plane
     covers. Where a shape is refused (folds crossing), its corners alone are raised, else it stays flat, so one roof never
     stops the others being built.
+  - **On the first test project** (one scan of a block of two flat-roofed buildings, 1.4 billion points), it reads 137,000
+    cells in under three minutes and finds 4 roofs: the two buildings' flat roofs (338 and 154 m², the larger falling to its
+    drains), a lower one and a shed, all sure. Their outlines still follow the parapets' notches.
   - **On the second test project** (two scans of a town block: gable, hip, shed and flat roofs and a hall with a rounded
     hip end), it reads 180,000 cells in about a second and finds 22 roofs on one scan, each one element. The hall is one
     roof folding along its ridge and hips, its rounded end a fan of folds; the small roofs, sheds and flat roofs have clean
@@ -253,18 +261,23 @@ agent can drive the same flow.
 
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
-- **The scan** placed in the project, picked at the top, and two steps: **1 Storeys** and **2 Walls** (on a level picked).
-- **Find Storeys** and **Find Walls** read the scan on a thread of their own (`Session::propose_ahead`, which runs `scan_levels`
-  or `scan_walls` on a session of its own and never applies), with the stage, a bar and Cancel.
+- **The scan** placed in the project, picked at the top, and three steps: **1 Storeys**, **2 Walls** (on a level picked) and
+  **3 Roofs** (over the whole scan).
+- **Find Storeys**, **Find Walls** and **Find Roofs** read the scan on a thread of their own (`Session::propose_ahead`, which runs
+  `scan_levels`, `scan_walls` or `scan_roofs` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
   thickness, faces and confidence, and its reasons under it. The Walls step lists the columns `scan_walls` found among the
-  walls, each row saying Column with its size (or Ø across), kept and built as the walls are.
+  walls, each row saying Column with its size (or Ø across), kept and built as the walls are. The Roofs step lists each roof's
+  kind, area, eaves, slope, folds and confidence.
 - **The plan** of the walls' level draws each proposal as thick as proposed (a column as its rectangle or its circle): blue at
   least 0.8 sure, amber from 0.5, red under; kept green, dropped faint grey, built faint green; the current one outlined and
   numbered. Picking a row, and each decision, opens that plan and centres it on the current wall.
 - **The 3D view** draws them too, over its picture: each a translucent box (a round column a sixteen-sided prism) from the
   level up to the height it would be built, coloured as on the plan, the current one in the accent and numbered. While the 3D
   view is open, picking a row and each decision keep it and turn it about the current proposal, half way up it.
+- **Roofs** are drawn on every plan and in the 3D view as their outlines (in 3D at their corners' heights, a roof by its
+  slopes at its eaves) and their folds, coloured the same way; a click inside one (the smallest holding it) picks its row, and
+  picking a row centres the plan on it, or turns the 3D view about it at its eaves.
 - **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
   Shift+A keeps every open one at least 0.8 sure, and Accept All every open one, those dropped staying dropped. The same
   are buttons. The window is as tall as its list, which scrolls past half the screen. A click on a proposal in the plan
@@ -272,7 +285,7 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   list to it; the scan or the model under it isn't selected.
 - **Delete the other levels**, a check box on the Storeys step, makes Create Levels replace the project's levels (but for
   those something stands on, said after); either way the levels are numbered from the lowest up.
-- **Create N Levels / Create N Walls** (or **Walls and Columns**, when a column was kept) builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
+- **Create N Levels / Create N Walls** (or **Walls and Columns**, when a column was kept) **/ Create N Roofs** builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
   Walls are as tall as the storey's ceiling over its floor, as `scan_walls` measured it.
 
 Until proposals go into a design option, they live in the window: closing it forgets the ones not built.
