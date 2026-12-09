@@ -861,6 +861,48 @@ fn scan_roofs_finds_a_gable_roof_its_slopes_and_gables_and_builds_it_with_its_to
     assert!((top - 3000.0).abs() <= 60.0, "{top} {built:?}");
 }
 
+#[test]
+fn scan_roofs_builds_a_gable_whose_eaves_stand_at_different_heights_as_its_two_planes_up_to_its_ridge() {
+    // 10 by 8 m at 35°, the south eave at 3000, the north at 3600, each 500 out from the walls.
+    let k = 35_f64.to_radians().tan();
+    let ridge_y = (600.0 / k + 9000.0) / 2.0 - 500.0;
+    let ridge_z = 3000.0 + (ridge_y + 500.0) * k;
+    let mut f = vec![level(-4000.0, -4000.0, 14_000.0, 12_000.0, 0.0)];
+    for (x0, y0, x1, y1) in
+        [(0.0, 0.0, 10_000.0, 0.0), (10_000.0, 0.0, 10_000.0, 8000.0), (0.0, 8000.0, 10_000.0, 8000.0), (0.0, 0.0, 0.0, 8000.0)]
+    {
+        f.push(wall(x0, y0, x1, y1, 0.0, 3000.0));
+    }
+    f.push(face([-500.0, -500.0, 3000.0], [11_000.0, 0.0, 0.0], [0.0, ridge_y + 500.0, (ridge_y + 500.0) * k]));
+    f.push(face([-500.0, 8500.0, 3600.0], [11_000.0, 0.0, 0.0], [0.0, ridge_y - 8500.0, (8500.0 - ridge_y) * k]));
+    let mut s = Session::new();
+    let pts = points(&f, 40.0);
+    let path = xyz("roof-uneven", "uneven.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let r = run(&mut s, "scan_roofs", json!({"cloud": id, "apply": true}));
+    let roofs = r["roofs"].as_array().unwrap();
+    assert_eq!(roofs.len(), 2, "{r}");
+    assert!(roofs.iter().all(|x| x["group"] == roofs[0]["group"] && x["group_kind"] == "gable"), "{r}");
+    let made = r["made"].as_array().unwrap();
+    assert_eq!(made.len(), 2, "{r}");
+    let mut eaves = Vec::new();
+    for m in made {
+        let Some(crate::model::Element::Roof(built)) = s.model.elements.get(m.as_u64().unwrap()) else { panic!("no roof made: {r}") };
+        let t = s.model.types.roof.get(&built.type_name).map_or(0.0, |t| t.thickness);
+        let base = s.model.elevation(built.level) + built.offset + t;
+        let z: Vec<f64> =
+            built.boundary.iter().map(|c| base + built.shape.points.iter().find(|p| p.at.dist(*c) < 1.0).map_or(0.0, |p| p.z)).collect();
+        let (lo, hi) = (z.iter().copied().fold(f64::INFINITY, f64::min), z.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        // Each from its eave up to the ridge, where it meets the other.
+        assert!((hi - ridge_z).abs() <= 60.0, "{hi} {ridge_z} {built:?}");
+        eaves.push(lo);
+    }
+    eaves.sort_by(f64::total_cmp);
+    // Within a cell of the scan's eaves (100 mm out, 70 down at 35°): its points scatter a little past them.
+    assert!((eaves[0] - 3000.0).abs() <= 80.0 && (eaves[1] - 3600.0).abs() <= 80.0, "{eaves:?} {r}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

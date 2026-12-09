@@ -150,18 +150,24 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     edges on one line become one: the faces the `roof` command makes are then the scanned planes, though the eaves of a
     gable at different heights move the higher one's edge out. Kept where it fits better.
   - **Fit.** The roof its outline and slopes make, by the straight skeleton as the `roof` command builds it, is compared
-    with the tops (`fit`, mm); over 150 mm, or eaves 300 mm apart, lower its confidence. Over 400 mm it is taken for
-    several roofs (wings at other heights, a dormer, a roof beside it) and split where its planes meet along the fewest
-    cells, again until each part fits or is one plane.
+    with the tops (`fit`, mm); over 150 mm, or eaves 300 mm apart, lower its confidence.
+  - **Plane by plane.** A roof whose planes make no one footprint within 150 mm (wings at other heights, eaves at
+    different heights, a rounded end, a dormer) is given as its planes, each a roof of its own with the roof's `group` and
+    `group_kind`. Each takes its cells and the cells between it and its neighbours whose top it lies nearest; its outline
+    is their hull where that covers at most a third more (a roof's plane is nearly always convex, so what bit into its
+    edge doesn't), else their outline, laid along its directions and those of the lines it meets its neighbours along,
+    with 12 edges at most. Each edge with a neighbour beyond it is moved onto the line the two planes meet along (a ridge,
+    a hip, a valley), its lowest edge along its level line is its eave, and the others are gables; an outline narrower
+    than 300 mm on average is a sliver and left out. Its `heights` are its top's at each corner.
   - **Building it.** A roof by footprint of the project's roof type on the highest level a metre under the eaves, its
-    `offset` set so its top lies at the scan's eaves, the slopes per edge and the gables as found; a flat one flat.
+    `offset` set so its top lies at the scan's eaves, the slopes per edge and the gables as found; a flat one flat. A
+    plane of a roof built plane by plane is a flat roof whose corners are raised to its `heights` (`edit_shape`), so it is
+    its plane whatever its outline: the `roof` command's slopes can't reach every part of an outline the plane covers.
   - **On the second test project** (two scans of a town block: gable, hip, shed and flat roofs and a hall with a rounded
-    hip end), it reads 180,000 cells in about a second and finds 30 roofs on one scan. The planes are right, the rounded
-    end's fan of planes among them; the outlines of small and separate roofs are right; flat pieces are terraces and
-    canopies as well as roofs. Not yet right: a big roof whose planes don't make one footprint (the hall's gable beside its
-    rounded end, wings at other heights) comes out split into sheds, and a few outlines keep a spike where cells of
-    a neighbour joined them. Review decides; the next steps are a roof joining another (`join`) for wings and dormers,
-    and eaves at different heights.
+    hip end), it reads 180,000 cells in about a second and finds 43 roofs and planes on one scan. The hall's gable and its
+    rounded end come out as their planes meeting on the ridge and the hips; the small roofs, sheds and flat roofs with
+    clean outlines. Still to judge in review: flat pieces that are terraces and canopies, a few strips along ridges, and
+    the fan of narrow planes a rounded end is.
 - **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
 - **`scan_openings {cloud, walls?, apply?}`.**
   - Rasters each wall's face from the points near it and finds gaps.

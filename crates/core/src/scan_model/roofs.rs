@@ -3,7 +3,7 @@
 //! each roof described as the `roof` command builds one: its eaves' outline, their height, and a slope for each edge, or a
 //! gable where its plane runs along it. Flat, lean-to, gable and hip roofs, and roofs of them together, are one description.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rayon::prelude::*;
 
@@ -33,12 +33,17 @@ const REACH: i64 = 3;
 const THIN: i64 = 2;
 /// How far an eave's edge may turn from its plane's level line, degrees, and lie from it, mm, to be laid on it.
 const ALONG: f64 = 25.0;
-const SHIFT: f64 = 1500.0;
+const SHIFT: f64 = 300.0;
+/// How far an edge between two planes may lie from the line they meet along to be laid on it, mm.
+const TO_MEETING: f64 = 1500.0;
 /// A step in a ragged eave shorter than this is left out of its outline, mm.
 const STEP_OUT: f64 = 1500.0;
-/// How far a roof's top may stray from what its outline and slopes make before it is taken for several, split where its planes
-/// meet least, mm: under it, eaves at somewhat different heights or a ragged outline, for review.
-const APART: f64 = 400.0;
+/// A plane's outline narrower than this on average (twice its area over its perimeter), mm, is a sliver.
+const SLIVER: f64 = 300.0;
+/// How much more a plane's cells' hull may cover than they do to be its outline.
+const HULL: f64 = 1.35;
+/// The most edges a plane's laid outline may have before it is simplified more: a roof's plane has a few.
+const MOST_EDGES: usize = 12;
 /// The fewest cells two planes meet along to be one roof.
 const MEET: usize = 3;
 /// A plane sloping less than this is flat, degrees.
@@ -82,6 +87,13 @@ pub struct RoofFound {
     pub fit: f64,
     pub confidence: f64,
     pub reasons: Vec<&'static str>,
+    /// The roof it is a plane of, numbered from 0 among the roofs built plane by plane (their planes don't make one
+    /// footprint: wings, eaves at different heights, a rounded end), and what kind that roof is.
+    pub group: Option<usize>,
+    pub group_kind: Option<&'static str>,
+    /// A plane of such a roof: its top's height (the model's) at each corner of `boundary`, which it is built by (a flat roof
+    /// whose corners are raised to them), however its outline runs; empty for a roof built by its slopes.
+    pub heights: Vec<f64>,
     /// Its planes' cells (x and y over [`ROOF_CELL`]), each with the plane's number among its planes: what it was read from,
     /// for drawing a review.
     pub cells: Vec<([i64; 2], usize)>,
@@ -96,8 +108,8 @@ pub struct Roofs {
 }
 
 type Cell = (i64, i64);
-/// Two planes, by index, and how many cells they meet along.
-type Meet = ((usize, usize), usize);
+/// A plane's eave: the edge it slopes from and the slope, if it has one.
+type Eave = Option<(usize, f64)>;
 /// An outline and each edge's plane, if an eave.
 type Laid = (Vec<[f64; 2]>, Vec<Option<usize>>);
 /// An edge as a line: a point on it, its direction, its plane if an eave, its length, and the plane it is a step of a ragged
@@ -210,10 +222,29 @@ fn from_tops(tops: &HashMap<Cell, [f64; 3]>, min_area: f64, progress: Option<&Pr
         })
         .collect();
     let patches = grow(&cells, min_area);
-    let (roofs, meets) = join(&patches);
+    let roofs = join(&patches);
     let mut found = Vec::new();
+    let mut groups = 0;
     for members in roofs {
-        split(members, &meets, &patches, &cells, &mut found);
+        // One footprint, where its planes make one; otherwise each plane a roof of its own, meeting where they meet.
+        let whole = (members.len() > 1).then(|| describe(&members, &patches, &cells)).flatten();
+        if let Some(w) = whole.filter(|w| w.fit <= MISFIT) {
+            found.push(w);
+            continue;
+        }
+        let kind = (members.len() > 1).then(|| kind_of(&members, &patches));
+        let region = regions(&members, &patches, &cells);
+        let before = found.len();
+        for &i in &members {
+            found.extend(describe_plane(i, &region, &patches, &cells));
+        }
+        if kind.is_some() && found.len() > before {
+            for f in found.iter_mut().skip(before) {
+                f.group = Some(groups);
+                f.group_kind = kind;
+            }
+            groups += 1;
+        }
     }
     Roofs { roofs: found, ground, cells: tops.len() }
 }
@@ -295,7 +326,7 @@ fn grow(cells: &HashMap<Cell, Top>, min_area: f64) -> Vec<Patch> {
 
 /// The planes grouped into roofs: two meeting (cells within [`REACH`] of each other) at the same height along [`MEET`] cells at
 /// least are one roof. Each roof's planes, by index.
-fn join(patches: &[Patch]) -> (Vec<Vec<usize>>, Vec<Meet>) {
+fn join(patches: &[Patch]) -> Vec<Vec<usize>> {
     let owner: HashMap<Cell, usize> = patches.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| (*c, i))).collect();
     let mut meets: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (i, p) in patches.iter().enumerate() {
@@ -335,9 +366,8 @@ fn join(patches: &[Patch]) -> (Vec<Vec<usize>>, Vec<Meet>) {
         }
         i
     }
-    let meets: Vec<((usize, usize), usize)> = meets.into_iter().filter(|(_, n)| *n >= MEET).collect();
-    for &((i, j), _) in &meets {
-        {
+    for ((i, j), n) in meets {
+        if n >= MEET {
             let (a, b) = (find(&mut root, i), find(&mut root, j));
             if a != b
                 && let Some(x) = root.get_mut(a.max(b))
@@ -351,64 +381,309 @@ fn join(patches: &[Patch]) -> (Vec<Vec<usize>>, Vec<Meet>) {
         let r = find(&mut root, i);
         groups.entry(r).or_default().push(i);
     }
-    (groups.into_values().collect(), meets)
+    groups.into_values().collect()
 }
 
-/// The roof of `members` (planes joined by `meets`, each pair with how many cells they meet along) described into `out`; one
-/// whose top strays from what its outline and slopes make (wings at other heights, a dormer, a roof beside it) split where its
-/// planes meet least, until each part is one the `roof` command builds, or a plane alone.
-fn split(members: Vec<usize>, meets: &[((usize, usize), usize)], patches: &[Patch], cells: &HashMap<Cell, Top>, out: &mut Vec<RoofFound>) {
-    let found = describe(&members, patches, cells);
-    if members.len() <= 1 || found.as_ref().is_some_and(|r| r.fit <= APART) {
-        out.extend(found);
-        return;
+/// What kind a roof of `members` is by its planes alone: flat, shed, gable (two sloping), hip (more, all sloping) or
+/// complex (sloping and flat).
+fn kind_of(members: &[usize], patches: &[Patch]) -> &'static str {
+    let sloped = members.iter().filter_map(|&i| patches.get(i)).filter(|p| p.slope() >= FLAT).count();
+    match (sloped, members.len()) {
+        (0, _) => "flat",
+        (1, 1) => "shed",
+        (2, 2) => "gable",
+        (s, n) if s == n => "hip",
+        _ => "complex",
     }
-    // Its joins, weakest first, taken away until it falls apart.
-    let mut mine: Vec<((usize, usize), usize)> =
-        meets.iter().copied().filter(|((i, j), _)| members.contains(i) && members.contains(j)).collect();
-    mine.sort_by_key(|((i, j), n)| (*n, *i, *j));
-    while !mine.is_empty() {
-        mine.remove(0);
-        let parts = components(&members, &mine);
-        if parts.len() > 1 {
-            for part in parts {
-                split(part, &mine, patches, cells, out);
-            }
-            return;
+}
+
+/// Which plane of `members` each cell of their roof belongs to: its own cells, and the cells between them (along a ridge, a
+/// hip or a valley, too bent for either) and round its edges filled in, each the plane within four cells whose height there
+/// lies nearest its top, or the nearest plane where it has none.
+fn regions(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) -> HashMap<Cell, usize> {
+    let mut owner: HashMap<Cell, usize> = HashMap::new();
+    for &i in members {
+        if let Some(p) = patches.get(i) {
+            owner.extend(p.cells.iter().map(|c| (*c, i)));
         }
     }
-    // No joins left: each plane on its own.
-    for m in members {
-        split(vec![m], &[], patches, cells, out);
+    let mut area: HashSet<Cell> = owner.keys().copied().collect();
+    close(&mut area, 2);
+    let mut gaps: Vec<Cell> = area.into_iter().filter(|c| !owner.contains_key(c)).collect();
+    gaps.sort_unstable();
+    let mut filled = Vec::new();
+    for g in gaps {
+        let top = cells.get(&g).map(|t| t.at[2]);
+        let mut best: Option<(f64, usize)> = None;
+        for r in 1..=4_i64 {
+            for i in -r..=r {
+                for j in -r..=r {
+                    if i.abs() != r && j.abs() != r {
+                        continue;
+                    }
+                    let Some(&k) = owner.get(&(g.0 + i, g.1 + j)) else { continue };
+                    let Some(p) = patches.get(k) else { continue };
+                    let score = top.map_or(r as f64, |z| (p.z(middle(g)) - z).abs());
+                    if best.is_none_or(|b| score < b.0 || (score == b.0 && k < b.1)) {
+                        best = Some((score, k));
+                    }
+                }
+            }
+            if top.is_none() && best.is_some() {
+                break;
+            }
+        }
+        if let Some((_, k)) = best {
+            filled.push((g, k));
+        }
     }
+    owner.extend(filled);
+    owner
 }
 
-/// `members` grouped by `meets` into those that meet, each group in order.
-fn components(members: &[usize], meets: &[((usize, usize), usize)]) -> Vec<Vec<usize>> {
-    let mut left: BTreeSet<usize> = members.iter().copied().collect();
-    let mut out = Vec::new();
-    while let Some(first) = left.pop_first() {
-        let mut group = vec![first];
-        let mut queue = vec![first];
-        while let Some(i) = queue.pop() {
-            for ((a, b), _) in meets {
-                let other = if *a == i {
-                    *b
-                } else if *b == i {
-                    *a
-                } else {
-                    continue;
-                };
-                if left.remove(&other) {
-                    group.push(other);
-                    queue.push(other);
+/// Where planes `p` and `q` meet, in plan: a point on the line and its direction; none where they run alike.
+fn meeting(p: &Patch, q: &Patch) -> Option<([f64; 2], [f64; 2])> {
+    let coefficients = |x: &Patch| {
+        let [nx, ny, nz] = x.plane.normal;
+        if nz.abs() < 1e-6 {
+            return None;
+        }
+        let (gx, gy) = (-nx / nz, -ny / nz);
+        Some((gx, gy, x.plane.at[2] - gx * x.plane.at[0] - gy * x.plane.at[1]))
+    };
+    let (a, b) = (coefficients(p)?, coefficients(q)?);
+    let (ga, gb, c) = (a.0 - b.0, a.1 - b.1, a.2 - b.2);
+    let l2 = ga * ga + gb * gb;
+    if l2 < 1e-6 {
+        return None;
+    }
+    let l = l2.sqrt();
+    Some(([-c * ga / l2, -c * gb / l2], [-gb / l, ga / l]))
+}
+
+/// The plane `i` alone as a roof by footprint: its cells of `region` outlined, each edge where another plane of its roof lies
+/// beyond it laid on the line where they meet, its lowest edge along its level line its eave, at its height there, the others
+/// gables, so the face the `roof` command makes is the plane. Flat, its outline at its height.
+fn describe_plane(i: usize, region: &HashMap<Cell, usize>, patches: &[Patch], cells: &HashMap<Cell, Top>) -> Option<RoofFound> {
+    let p = patches.get(i)?;
+    let mine: HashSet<Cell> = region.iter().filter(|(_, k)| **k == i).map(|(c, _)| *c).collect();
+    // A roof's plane is nearly always convex (a rectangle, a trapezoid, a triangle): its cells' hull, where that covers
+    // little more than they do, so what bit into its edges (a tree, a chimney, a gutter) doesn't; else its cells' outline.
+    let hull = {
+        use crate::geom::{self, P2};
+        let corners: Vec<P2> = mine
+            .iter()
+            .flat_map(|c| [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(a, b)| P2((c.0 + a) as f64 * ROOF_CELL, (c.1 + b) as f64 * ROOF_CELL)))
+            .collect();
+        let h: Vec<[f64; 2]> = geom::hull(corners).into_iter().map(|q| [q.0, q.1]).collect();
+        let covered = mine.len() as f64 * ROOF_CELL * ROOF_CELL;
+        (h.len() >= 3 && signed_area(&h) <= covered * HULL).then_some(h)
+    };
+    let ring = match hull {
+        Some(h) => h,
+        None => outer_loop(&mine)?,
+    };
+    let outline = simplify(&ring, SIMPLIFY);
+    // Its own directions, and those of the lines it meets its neighbours along.
+    let mut dirs = directions(&[p], &outline);
+    let mut neighbours: Vec<usize> = mine
+        .iter()
+        .flat_map(|c| [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(a, b)| (c.0 + a, c.1 + b)))
+        .filter_map(|k| region.get(&k).copied())
+        .filter(|k| *k != i)
+        .collect();
+    neighbours.sort_unstable();
+    neighbours.dedup();
+    for &k in &neighbours {
+        if let Some((_, d)) = patches.get(k).and_then(|q| meeting(p, q)) {
+            let a = d[1].atan2(d[0]).to_degrees().rem_euclid(90.0);
+            if dirs.iter().all(|b| turn90(a, *b) > SNAP) {
+                dirs.push(a);
+            }
+        }
+    }
+    let snapped_ring = [1.0, 2.0, 4.0, 8.0]
+        .into_iter()
+        .map(|k| snapped(&simplify(&ring, SIMPLIFY * k), &dirs))
+        .filter(|b| b.len() <= MOST_EDGES)
+        .chain([4.0, 2.0, 1.0].into_iter().map(|k| simplify(&ring, SIMPLIFY * k)))
+        .find(|b| simple(b))?;
+    let flat = p.slope() < FLAT;
+    let tops: Vec<&Top> = p.cells.iter().filter_map(|c| cells.get(c)).collect();
+    // Laid where its neighbours meet it; where that crosses itself, as outlined, its eave where it falls out most squarely.
+    let (boundary, eave_edge) = if flat {
+        (snapped_ring, None)
+    } else {
+        laid(&snapped_ring, i, region, patches).unwrap_or_else(|| {
+            let eave = falls_across(&snapped_ring, p);
+            (snapped_ring, eave)
+        })
+    };
+    let n = boundary.len();
+    let mid = |e: usize| {
+        let (a, b) = (boundary[e], boundary[(e + 1) % n]);
+        [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+    };
+    let (eave, slopes, gables) = match eave_edge {
+        Some((e, slope)) => {
+            let mut slopes = vec![0.0; n];
+            slopes[e] = slope;
+            (p.z(mid(e)), slopes, (0..n).filter(|k| *k != e).collect())
+        }
+        None => {
+            let c = boundary.iter().fold([0.0, 0.0], |a, q| [a[0] + q[0] / n as f64, a[1] + q[1] / n as f64]);
+            (p.z(c), Vec::new(), Vec::new())
+        }
+    };
+    // A sliver (what was left between its neighbours' lines, a strip along a ridge): none.
+    let perimeter: f64 = (0..n).map(|e| (boundary[(e + 1) % n][0] - boundary[e][0]).hypot(boundary[(e + 1) % n][1] - boundary[e][1])).sum();
+    if 2.0 * signed_area(&boundary) / perimeter.max(1.0) < SLIVER {
+        return None;
+    }
+    // Built by its corners' heights, it is its plane wherever its outline runs.
+    let boundary_heights: Vec<f64> = boundary.iter().map(|q| p.z(*q)).collect();
+    let fit = if flat { misfit(&boundary, &slopes, eave, &tops) } else { p.plane.rms };
+    let mut reasons = Vec::new();
+    let mut confidence = 1.0;
+    if fit > MISFIT {
+        reasons.push("its top strays from the roof its outline and slopes make: more than one roof, or a shape they don't make");
+        confidence *= 0.6;
+    }
+    Some(RoofFound {
+        area: mine.len() as f64 * ROOF_CELL * ROOF_CELL / 1e6,
+        boundary,
+        eave,
+        slopes,
+        gables,
+        kind: if flat { "flat" } else { "shed" },
+        planes: 1,
+        sloped: usize::from(!flat),
+        rms: p.plane.rms,
+        fit,
+        confidence,
+        reasons,
+        group: None,
+        group_kind: None,
+        heights: if flat { Vec::new() } else { boundary_heights },
+        cells: p.cells.iter().map(|c| ([c.0, c.1], 0)).collect(),
+    })
+}
+
+/// A sloping plane's outline `ring` laid: each edge with another plane of `region` beyond most of it, running within
+/// [`ALONG`] of the line they meet along and lying within [`TO_MEETING`] mm of it, moved onto that line; its lowest edge along its
+/// level line (within [`ALONG`], its plane falling out across it) turned onto it, its eave; edges left on one line one edge.
+/// The outline and its eave's edge with its slope (the plane's, or what it falls across an edge at a slant where none runs
+/// along its level line); none where it stops being a simple outline.
+fn laid(ring: &[[f64; 2]], i: usize, region: &HashMap<Cell, usize>, patches: &[Patch]) -> Option<(Vec<[f64; 2]>, Eave)> {
+    let p = patches.get(i)?;
+    let down = p.down()?;
+    let slope = p.slope();
+    let level = [-down[1], down[0]];
+    let cos = ALONG.to_radians().cos();
+    let n = ring.len();
+    // Each edge's line (a point, a direction), and whether it may be the eave, its height there.
+    let mut lines: Vec<([f64; 2], [f64; 2], Option<f64>)> = Vec::with_capacity(n);
+    for e in 0..n {
+        let (a, b) = (ring[e], ring[(e + 1) % n]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        if l <= 0.0 {
+            continue;
+        }
+        let d = [dx / l, dy / l];
+        let out = [d[1], -d[0]];
+        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        // The plane beyond it.
+        let mut count: BTreeMap<usize, usize> = BTreeMap::new();
+        for k in 1..8 {
+            let t = k as f64 / 8.0;
+            for depth in [1.5, 3.0] {
+                let q = [a[0] + dx * t + out[0] * depth * ROOF_CELL, a[1] + dy * t + out[1] * depth * ROOF_CELL];
+                if let Some(&j) = region.get(&cell_of(q)).filter(|j| **j != i) {
+                    *count.entry(j).or_default() += 1;
+                    break;
                 }
             }
         }
-        group.sort_unstable();
-        out.push(group);
+        let beyond = count.iter().filter(|(_, c)| **c >= 4).max_by_key(|(j, c)| (**c, usize::MAX - **j)).map(|(j, _)| *j);
+        let meet = beyond.and_then(|j| patches.get(j)).and_then(|q| meeting(p, q)).filter(|(at, m)| {
+            let off = ((mid[0] - at[0]) * m[1] - (mid[1] - at[1]) * m[0]).abs();
+            (d[0] * m[0] + d[1] * m[1]).abs() >= cos && off <= TO_MEETING
+        });
+        if let Some((at, m)) = meet {
+            let m = if d[0] * m[0] + d[1] * m[1] >= 0.0 { m } else { [-m[0], -m[1]] };
+            lines.push((at, m, None));
+        } else if beyond.is_none() && (d[0] * level[0] + d[1] * level[1]).abs() >= cos && out[0] * down[0] + out[1] * down[1] > 0.0 {
+            let along = if d[0] * level[0] + d[1] * level[1] >= 0.0 { level } else { [-level[0], -level[1]] };
+            lines.push((mid, along, Some(p.z(mid))));
+        } else {
+            lines.push((mid, d, None));
+        }
     }
-    out
+    // Edges on one line, one; an eave's mark kept.
+    let mut merged: Vec<([f64; 2], [f64; 2], Option<f64>)> = Vec::new();
+    for l in lines {
+        if let Some(last) = merged.last_mut()
+            && same_line(&(last.0, last.1, None), &(l.0, l.1, None))
+        {
+            last.2 = last.2.or(l.2);
+            continue;
+        }
+        merged.push(l);
+    }
+    while merged.len() > 3 && merged.first().zip(merged.last()).is_some_and(|(a, b)| same_line(&(a.0, a.1, None), &(b.0, b.1, None))) {
+        if let Some(l) = merged.pop()
+            && let Some(f) = merged.first_mut()
+        {
+            f.2 = f.2.or(l.2);
+        }
+    }
+    let m = merged.len();
+    if m < 3 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(m);
+    for k in 0..m {
+        let (a, u, _) = merged[(k + m - 1) % m];
+        let (b, v, _) = merged[k];
+        let det = u[0] * v[1] - u[1] * v[0];
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        let t = ((b[0] - a[0]) * v[1] - (b[1] - a[1]) * v[0]) / det;
+        out.push([a[0] + u[0] * t, a[1] + u[1] * t]);
+    }
+    if !simple(&out) {
+        return None;
+    }
+    // The eave: the lowest edge along its level line; else the edge it falls out across most squarely, at the slope it
+    // falls across it.
+    let eave =
+        merged.iter().enumerate().filter_map(|(k, l)| l.2.map(|z| (k, z))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| (k, slope));
+    let eave = eave.or_else(|| falls_across(&out, p));
+    Some((out, eave))
+}
+
+/// The edge of `ring` plane `p` falls out across most squarely, and the slope it falls across it at; none where it falls out
+/// across none.
+fn falls_across(ring: &[[f64; 2]], p: &Patch) -> Option<(usize, f64)> {
+    let down = p.down()?;
+    let m = ring.len();
+    (0..m)
+        .map(|k| {
+            let (a, b) = (ring[k], ring[(k + 1) % m]);
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-9);
+            let across = ((b[1] - a[1]) * down[0] - (b[0] - a[0]) * down[1]) / l;
+            (k, across * l.min(1000.0))
+        })
+        .filter(|(_, across)| *across > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| {
+            let (a, b) = (ring[k], ring[(k + 1) % m]);
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-9);
+            let across = ((b[1] - a[1]) * down[0] - (b[0] - a[0]) * down[1]) / l;
+            (k, (p.slope().to_radians().tan() * across).atan().to_degrees())
+        })
 }
 
 /// A roof of `members` described as the `roof` command builds one; none where its outline can't be read.
@@ -550,6 +825,9 @@ fn describe(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) ->
         fit,
         confidence,
         reasons,
+        group: None,
+        group_kind: None,
+        heights: Vec::new(),
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
     })
 }
@@ -988,6 +1266,30 @@ mod tests {
 
     fn has_corner(r: &RoofFound, p: [f64; 2]) -> bool {
         r.boundary.iter().any(|q| near(*q, p, 150.0))
+    }
+
+    #[test]
+    fn a_gable_roof_with_eaves_at_different_heights_is_built_as_its_two_planes_meeting_on_its_ridge() {
+        // 10 by 8 m at 35°, the south eave at 3000, the north at 3600: the ridge where the two meet, north of the middle.
+        let k = 35_f64.to_radians().tan();
+        let rect = [0.0, 0.0, 10_000.0, 8000.0];
+        let t = with_ground(tops(rect, |_, y| (3000.0 + y * k).min(3600.0 + (8000.0 - y) * k)), rect);
+        let ridge = (600.0 / k + 8000.0) / 2.0;
+        let r = from_tops(&t, 2.0, None);
+        assert_eq!(r.roofs.len(), 2, "{:#?}", r.roofs);
+        let group = r.roofs[0].group;
+        assert!(group.is_some() && r.roofs.iter().all(|x| x.group == group && x.group_kind == Some("gable")), "{:#?}", r.roofs);
+        let mut eaves: Vec<f64> = r.roofs.iter().map(|x| x.eave).collect();
+        eaves.sort_by(f64::total_cmp);
+        assert!((eaves[0] - 3000.0).abs() < 40.0 && (eaves[1] - 3600.0).abs() < 40.0, "{eaves:?}");
+        for x in &r.roofs {
+            assert_eq!(x.kind, "shed", "{x:#?}");
+            assert_eq!(x.slopes.iter().filter(|s| **s > 0.0).count(), 1, "{x:#?}");
+            assert!(x.slopes.iter().any(|s| (s - 35.0).abs() < 1.0), "{x:#?}");
+            // Its edge on the ridge, the whole length of it.
+            assert!(has_corner(x, [0.0, ridge]) && has_corner(x, [10_000.0, ridge]), "{ridge} {x:#?}");
+            assert!(x.fit < 30.0, "{x:#?}");
+        }
     }
 
     #[test]

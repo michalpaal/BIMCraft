@@ -515,7 +515,10 @@ pub static ALL: &[Command] = &[
          edge's slope in `slopes` and the edges that are gables in `gables` (its plane runs along them, or rises to them), \
          `planes` and `sloped` (how many of its planes slope), `area` (m², seen from above), `rms` (how far its top strays from \
          its planes, mm), `fit` (from the roof its outline and slopes make, mm), a `confidence` from 0 to 1 and the \
-         `reasons` it isn't more; and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
+         `reasons` it isn't more, and where its planes make no one footprint (wings, eaves at different heights, a rounded end) each \
+         plane is a roof of its own, laid to meet the others where the scan's do: their `group` (a number) and `group_kind`, \
+         and `heights`, its top's at each corner, which it is built by (a flat roof, its corners raised to them); \
+         and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
          a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
          scan's is, listed in `made`, all in one step",
         scan_roofs,
@@ -12201,7 +12204,13 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
             let mut sloped: Vec<f64> = r.slopes.iter().copied().filter(|s| *s > 0.0).collect();
             let slope = crate::scan_model::median_of(&mut sloped).unwrap_or(0.0);
             let rise = thickness / slope.to_radians().cos().max(0.2);
-            let offset = level.map_or(0.0, |l| r.eave - l.1 - rise);
+            // A plane built by its corners' heights: a flat roof, its top at the lowest, its corners raised.
+            let lowest = r.heights.iter().copied().fold(f64::INFINITY, f64::min);
+            let offset = if lowest.is_finite() {
+                level.map_or(0.0, |l| lowest - l.1 - thickness)
+            } else {
+                level.map_or(0.0, |l| r.eave - l.1 - rise)
+            };
             (level, slope, offset)
         })
         .collect();
@@ -12228,6 +12237,9 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 "fit": tenth(r.fit),
                 "confidence": (r.confidence * 100.0).round() / 100.0,
                 "reasons": r.reasons,
+                "group": r.group.map(|g| g + 1),
+                "heights": r.heights.iter().map(|h| round(*h)).collect::<Vec<f64>>(),
+                "group_kind": r.group_kind,
             })
         })
         .collect();
@@ -12251,8 +12263,18 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 q["slopes"] = json!(r.slopes);
                 q["gables"] = json!(r.gables);
             }
+            if !r.heights.is_empty() {
+                q["slope"] = json!(0.0);
+                q.as_object_mut().map(|o| (o.remove("slopes"), o.remove("gables")));
+            }
             let reply = roof(s, &q)?;
-            made.extend(reply["id"].as_u64());
+            let Some(made_id) = reply["id"].as_u64() else { continue };
+            if !r.heights.is_empty() {
+                let lowest = r.heights.iter().copied().fold(f64::INFINITY, f64::min);
+                let points: Vec<Value> = r.boundary.iter().zip(&r.heights).map(|(at, z)| json!({"at": at, "z": z - lowest})).collect();
+                edit_shape(s, &json!({"id": made_id, "points": points}))?;
+            }
+            made.push(made_id);
         }
         out["made"] = json!(made);
     }
