@@ -43,10 +43,16 @@ const STEP_OUT: f64 = 1500.0;
 const FOLD_OFF: f64 = 400.0;
 /// Ends of folds nearer than this are one point, mm: where three planes meet, or a fold meets the outline's corner.
 const JUNCTION: f64 = 1000.0;
+/// How near a fold's height at a corner must be the corner's for its end to be taken there, mm.
+const CORNER_AGREES: f64 = 100.0;
 /// How far a fold's free end runs on to reach the outline, mm.
 const EXTEND: f64 = 2000.0;
 /// A plane's outline narrower than this on average (twice its area over its perimeter), mm, is a sliver.
 const SLIVER: f64 = 300.0;
+/// How near a flat roof's outline must come to a higher roof's to stand against it, mm, and how far under that one's eaves
+/// its top lies.
+const BESIDE: f64 = 1000.0;
+const BELOW: f64 = 1000.0;
 /// How much more a plane's cells' hull may cover than they do to be its outline.
 const HULL: f64 = 1.35;
 /// The most edges a plane's laid outline may have before it is simplified more: a roof's plane has a few.
@@ -262,7 +268,30 @@ fn from_tops(tops: &HashMap<Cell, [f64; 3]>, min_area: f64, progress: Option<&Pr
             groups += 1;
         }
     }
+    terraces(&mut found);
     Roofs { roofs: found, ground, cells: tops.len() }
+}
+
+/// A flat roof against a higher roof's side (its outline within [`BESIDE`] of the other's, its top [`BELOW`] under the other's
+/// eaves) taken as maybe a terrace, a balcony or a canopy, for review to see first.
+fn terraces(found: &mut [RoofFound]) {
+    let near = |a: &RoofFound, b: &RoofFound| {
+        let (na, nb) = (a.boundary.len(), b.boundary.len());
+        a.boundary.iter().any(|p| (0..nb).any(|e| segment_distance(*p, b.boundary[e], b.boundary[(e + 1) % nb]) <= BESIDE))
+            || b.boundary.iter().any(|p| (0..na).any(|e| segment_distance(*p, a.boundary[e], a.boundary[(e + 1) % na]) <= BESIDE))
+    };
+    let flagged: Vec<usize> = (0..found.len())
+        .filter(|&i| {
+            let a = &found[i];
+            a.kind == "flat" && found.iter().enumerate().any(|(j, b)| j != i && b.eave - a.eave >= BELOW && near(a, b))
+        })
+        .collect();
+    for i in flagged {
+        if let Some(a) = found.get_mut(i) {
+            a.reasons.push("flat against the side of a higher roof: a terrace, a balcony or a canopy, or a lower roof");
+            a.confidence *= 0.6;
+        }
+    }
 }
 
 /// The planes among `cells`: grown from the flattest cells out to neighbours facing as they do and lying on them, refitted as
@@ -595,8 +624,16 @@ fn describe_folded(members: &[usize], region: &HashMap<Cell, usize>, patches: &[
             joined[k] = true;
         }
     }
-    for (e, j) in ends.iter_mut().zip(joined.iter_mut()) {
-        if let Some(c) = boundary.iter().find(|c| (c[0] - e[0]).hypot(c[1] - e[1]) <= JUNCTION) {
+    // A corner near an end takes it where its height agrees with the fold's there: a hip ends in the corner it rises from,
+    // not in one beside it a step lower.
+    for (k, (e, j)) in ends.iter_mut().zip(joined.iter_mut()).enumerate() {
+        let Some(l) = lines.get(k / 2) else { continue };
+        let (Some(p), Some(q)) = (patches.get(l.2), patches.get(l.3)) else { continue };
+        let near = boundary
+            .iter()
+            .zip(&heights)
+            .find(|(c, h)| (c[0] - e[0]).hypot(c[1] - e[1]) <= JUNCTION && ((p.z(**c) + q.z(**c)) / 2.0 - **h).abs() <= CORNER_AGREES);
+        if let Some((c, _)) = near {
             *e = *c;
             *j = true;
         }
@@ -1508,6 +1545,64 @@ mod tests {
         assert!((a[2] - ridge_z).abs() < 40.0 && (b[2] - ridge_z).abs() < 40.0, "{ridge_z} {x:#?}");
     }
 
+    /// Whether a folded roof's top, as its corners' heights and its folds make it (straight between the points along its outline
+    /// and along each fold), lies within `tol` of `z` along its outline and its folds.
+    fn folded_follows(r: &RoofFound, z: &dyn Fn(f64, f64) -> f64, tol: f64) -> Result<(), String> {
+        let n = r.boundary.len();
+        // Every point it is raised at: its corners and its folds' ends.
+        let mut points: Vec<[f64; 3]> = r.boundary.iter().zip(&r.heights).map(|(c, h)| [c[0], c[1], *h]).collect();
+        points.extend(r.folds.iter().flat_map(|f| f.iter().copied()));
+        for e in 0..n {
+            let (a, b) = (r.boundary[e], r.boundary[(e + 1) % n]);
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            // Its points along this edge, in order.
+            let mut on: Vec<(f64, f64)> = points
+                .iter()
+                .filter(|p| segment_distance([p[0], p[1]], a, b) < 1.0)
+                .map(|p| (((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / l, p[2]))
+                .collect();
+            on.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for w in on.windows(2) {
+                for k in 1..10 {
+                    let t = w[0].0 + (w[1].0 - w[0].0) * k as f64 / 10.0;
+                    let h = w[0].1 + (w[1].1 - w[0].1) * k as f64 / 10.0;
+                    let (x, y) = (a[0] + (b[0] - a[0]) * t / l, a[1] + (b[1] - a[1]) * t / l);
+                    if (h - z(x, y)).abs() > tol {
+                        return Err(format!("edge {e} at ({x:.0}, {y:.0}): {h:.0}, the top {:.0}", z(x, y)));
+                    }
+                }
+            }
+        }
+        for f in &r.folds {
+            for k in 0..=10 {
+                let t = k as f64 / 10.0;
+                let q: Vec<f64> = (0..3).map(|i| f[0][i] + (f[1][i] - f[0][i]) * t).collect();
+                if (q[2] - z(q[0], q[1])).abs() > tol {
+                    return Err(format!("fold {f:?} at ({:.0}, {:.0}): {:.0}, the top {:.0}", q[0], q[1], q[2], z(q[0], q[1])));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_folded_roof_follows_its_planes_along_its_outline_and_its_folds() {
+        // A gable with its eaves at 3000 (south) and 3600 (north) at 35°, hipped at its east end at 45° from 3000: the north
+        // eave runs level, then down the hip to the east corner.
+        let k = 35_f64.to_radians().tan();
+        let rect = [0.0, 0.0, 10_000.0, 8000.0];
+        let top = |x: f64, y: f64| (3000.0 + y * k).min(3600.0 + (8000.0 - y) * k).min(3000.0 + (10_000.0 - x));
+        let t = with_ground(tops(rect, top), rect);
+        let r = from_tops(&t, 2.0, None);
+        assert_eq!(r.roofs.len(), 1, "{:#?}", r.roofs);
+        let x = &r.roofs[0];
+        assert!(!x.folds.is_empty(), "{x:#?}");
+        // Within a cell's rise at the steepest, 45°.
+        if let Err(e) = folded_follows(x, &top, 110.0) {
+            panic!("{e}: {x:#?}");
+        }
+    }
+
     #[test]
     fn a_gable_roof_is_its_eaves_rectangle_its_long_edges_sloping_and_its_short_ones_gables() {
         // 10 by 8 m, the ridge along x at y 4000, 35°, eaves at 3000.
@@ -1568,6 +1663,10 @@ mod tests {
         eaves.sort_by(f64::total_cmp);
         assert!((eaves[0] - 3500.0).abs() < 30.0 && (eaves[1] - 6000.0).abs() < 30.0, "{eaves:?}");
         assert!(r.ground.abs() < 1.0);
+        // The lower one, flat against the higher's side, may be a terrace on it: review sees it first.
+        let (low, high) = if r.roofs[0].eave < r.roofs[1].eave { (&r.roofs[0], &r.roofs[1]) } else { (&r.roofs[1], &r.roofs[0]) };
+        assert!(low.confidence < 0.8 && low.reasons.iter().any(|w| w.contains("terrace")), "{low:#?}");
+        assert!(high.confidence >= 0.99 && high.reasons.is_empty(), "{high:#?}");
     }
 
     #[test]

@@ -164,6 +164,9 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     meets its neighbours along, with 12 edges at most; an edge with a neighbour beyond it moved onto the line they meet
     along, its lowest edge along its level line its eave, the others gables; narrower than 300 mm on average, a sliver,
     left out.
+  - **Terraces.** A flat roof against a higher roof's side (its outline within a metre of the other's, its top a metre or
+    more under the other's eaves) may be a terrace, a balcony or a canopy as well as a lower roof: its confidence is cut to
+    0.6, with the reason, so review sees it first.
   - **Building it.** A roof by footprint of the project's roof type on the highest level a metre under the eaves, its
     `offset` set so its top lies at the scan's eaves, the slopes per edge and the gables as found; a flat one flat. A
     folded roof (or a plane on its own) is a flat roof whose corners are raised to its `heights` and which folds along its
