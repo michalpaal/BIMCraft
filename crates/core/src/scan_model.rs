@@ -8,6 +8,8 @@ use crate::cloud::fit;
 use crate::model::{Model, PointCloud};
 use crate::progress::Progress;
 
+pub mod roofs;
+
 /// How far apart the points read are by default, mm: fine enough for a floor, coarse enough for a whole building.
 pub const SPACING: f64 = 50.0;
 /// The points read of a scan at most, before thinning.
@@ -100,6 +102,11 @@ pub fn read(model: &Model, pc: &PointCloud, spacing: f64, progress: Option<&Prog
     let (lo, hi) = cloud.bounds();
     let points = cloud.points_in(lo, hi, spacing, READ_MOST, progress)?;
     Ok(fit::thin(&points, spacing))
+}
+
+/// The median of `v`, which it sorts; none of none.
+pub(crate) fn median_of(v: &mut [f64]) -> Option<f64> {
+    median(v)
 }
 
 /// The median of `v`, which it sorts; none of none.

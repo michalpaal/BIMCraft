@@ -502,6 +502,24 @@ pub static ALL: &[Command] = &[
          mm, or a new `Scan <thickness>`), or a column as tall, listed in `made`, all in one step",
         scan_walls,
     ),
+    edit(
+        "scan_roofs",
+        ui_msg!("Scan Roofs"),
+        &[],
+        "{cloud, spacing?, min_area?, apply?} finds the roofs in a scan (`cloud`, the point cloud's id): its top seen from \
+         above in cells of 100 mm, read `spacing` mm apart (50; 20 to 200), where it stands 2.2 m over the ground and faces up, \
+         split into planes of `min_area` m² at least (2; 0.5 to 1000), the planes meeting without a step joined into roofs. \
+         Replies `roofs`, each with its `key`, `kind` (flat, shed, gable, hip or complex), its eaves' outline `boundary` \
+         (counterclockwise, edge i from point i to the next), their height `eave` (the model's), the `level` it would stand on \
+         (the highest a metre under its eaves) and its base `offset` over it, its `slope` (degrees, its eaves' middle), each \
+         edge's slope in `slopes` and the edges that are gables in `gables` (its plane runs along them, or rises to them), \
+         `planes` and `sloped` (how many of its planes slope), `area` (m², seen from above), `rms` (how far its top strays from \
+         its planes, mm), `fit` (from the roof its outline and slopes make, mm), a `confidence` from 0 to 1 and the \
+         `reasons` it isn't more; and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
+         a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
+         scan's is, listed in `made`, all in one step",
+        scan_roofs,
+    ),
     edit_files(
         "import_mesh",
         ui_msg!("Import Mesh"),
@@ -12138,6 +12156,103 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
             if wanted(found.walls.len() + i) {
                 made.push(scan_column(s, k.at, (k.width, k.depth), k.angle, k.round, level_id, height)?);
             }
+        }
+        out["made"] = json!(made);
+    }
+    Ok(out)
+}
+
+fn scan_roofs(s: &mut Session, p: &Value) -> R {
+    let c = "scan_roofs";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", crate::scan_model::SPACING, 20.0, 200.0)?;
+    let min_area = within(c, p, "min_area", 2.0, 0.5, 1000.0)?;
+    let apply: Option<Option<Vec<u64>>> = match p.get("apply") {
+        v if absent(v) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(None),
+        Some(Value::Array(keys)) => Some(Some(
+            keys.iter().map(|k| k.as_u64().ok_or_else(|| bad(c, format!("`apply`: {k} is no roof's key")))).collect::<Result<_, _>>()?,
+        )),
+        Some(v) => return Err(bad(c, format!("`apply` is true or a list of roofs' keys, got {v}"))),
+        None => None,
+    };
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let found = crate::scan_model::roofs::roofs(&s.model, &pc, spacing, min_area, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let round = |v: f64| v.round() + 0.0;
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    // The roof type they'd be built of, and how far its top lies over its underside at a slope.
+    let type_name = s.model.default_type("roof").map(String::from);
+    let thickness = type_name.as_ref().and_then(|n| s.model.types.roof.get(n)).map_or(0.0, |t| t.thickness);
+    let mut levels: Vec<(u64, f64)> = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).collect();
+    levels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    // Each roof's level (id, elevation), slope and base offset over it.
+    type Built = (Option<(u64, f64)>, f64, f64);
+    let built: Vec<Built> = found
+        .roofs
+        .iter()
+        .map(|r| {
+            let level = levels.iter().rev().find(|l| l.1 <= r.eave - 1000.0).or(levels.first()).copied();
+            let mut sloped: Vec<f64> = r.slopes.iter().copied().filter(|s| *s > 0.0).collect();
+            let slope = crate::scan_model::median_of(&mut sloped).unwrap_or(0.0);
+            let rise = thickness / slope.to_radians().cos().max(0.2);
+            let offset = level.map_or(0.0, |l| r.eave - l.1 - rise);
+            (level, slope, offset)
+        })
+        .collect();
+    let roofs: Vec<Value> = found
+        .roofs
+        .iter()
+        .zip(&built)
+        .enumerate()
+        .map(|(i, (r, (level, slope, offset)))| {
+            json!({
+                "key": i + 1,
+                "kind": r.kind,
+                "boundary": r.boundary.iter().map(|p| [round(p[0]), round(p[1])]).collect::<Vec<_>>(),
+                "eave": round(r.eave),
+                "level": level.map(|l| l.0),
+                "offset": round(*offset),
+                "slope": tenth(*slope),
+                "slopes": r.slopes.iter().map(|s| tenth(*s)).collect::<Vec<f64>>(),
+                "gables": r.gables,
+                "planes": r.planes,
+                "sloped": r.sloped,
+                "area": tenth(r.area),
+                "rms": tenth(r.rms),
+                "fit": tenth(r.fit),
+                "confidence": (r.confidence * 100.0).round() / 100.0,
+                "reasons": r.reasons,
+            })
+        })
+        .collect();
+    let mut out = json!({"cloud": id, "ground": round(found.ground), "cells": found.cells, "roofs": roofs});
+    if let Some(keys) = apply {
+        let most = found.roofs.len();
+        if let Some(keys) = &keys
+            && let Some(k) = keys.iter().find(|k| **k == 0 || **k as usize > most)
+        {
+            return Err(bad(c, format!("`apply`: {k} is no roof's key (1 to {most})")));
+        }
+        let mut made = Vec::new();
+        for (i, (r, (level, slope, offset))) in found.roofs.iter().zip(&built).enumerate() {
+            if keys.as_ref().is_some_and(|k| !k.contains(&(i as u64 + 1))) {
+                continue;
+            }
+            let Some(level) = level else { return Err(bad(c, "the project has no level to stand a roof on")) };
+            // Each sloping edge's own slope, the others gables; a flat roof flat.
+            let mut q = json!({"level": level.0, "boundary": r.boundary, "offset": offset, "overhang": 0.0, "slope": slope});
+            if *slope > 0.0 {
+                q["slopes"] = json!(r.slopes);
+                q["gables"] = json!(r.gables);
+            }
+            let reply = roof(s, &q)?;
+            made.extend(reply["id"].as_u64());
         }
         out["made"] = json!(made);
     }

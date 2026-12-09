@@ -127,6 +127,31 @@ pub fn fit_plane(points: &[[f32; 3]]) -> Option<Plane> {
     Some(Plane { at, normal, rms: values[0].max(0.0).sqrt() })
 }
 
+/// The plane through `points` (mm, f64) by least squares, as [`fit_plane`] fits it; none for fewer than three or points on a
+/// line.
+pub fn fit_plane_of(points: &[[f64; 3]]) -> Option<Plane> {
+    if points.len() < 3 || points.len() > MAX_FIT_POINTS {
+        return None;
+    }
+    let (at, m) = spread(points.iter().copied())?;
+    let (values, vectors) = eigen(m);
+    if values[1].is_nan() || values[1] <= 1e-9 {
+        return None;
+    }
+    let mut normal = vectors[0];
+    let lead = if normal[2].abs() >= 0.5 {
+        2
+    } else if normal[0].abs() >= normal[1].abs() {
+        0
+    } else {
+        1
+    };
+    if normal[lead] < 0.0 {
+        normal = normal.map(|v| -v);
+    }
+    Some(Plane { at, normal, rms: values[0].max(0.0).sqrt() })
+}
+
 /// A line fitted to points seen from above: a point on it (their middle), its unit direction, where they begin and end along it
 /// from that point, and how far they lie from it (root mean square, mm).
 #[derive(Clone, Copy, Debug, PartialEq)]

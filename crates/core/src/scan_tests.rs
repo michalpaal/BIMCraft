@@ -816,6 +816,51 @@ fn scan_walls_leaves_out_a_curtain_hanging_close_before_a_wall() {
     assert!(south.is_some_and(|w| (w.thickness - 300.0).abs() <= 20.0), "the south wall stays: {walls:#?}");
 }
 
+#[test]
+fn scan_roofs_finds_a_gable_roof_its_slopes_and_gables_and_builds_it_with_its_top_where_the_scan_s_is() {
+    // A house 10 by 8 m, its walls to 3000, a gable roof over it at 35° with eaves 500 out at 3000, its ridge along x; the
+    // ground round it.
+    let k = 35_f64.to_radians().tan();
+    let mut f = vec![level(-4000.0, -4000.0, 14_000.0, 12_000.0, 0.0)];
+    for (x0, y0, x1, y1) in
+        [(0.0, 0.0, 10_000.0, 0.0), (10_000.0, 0.0, 10_000.0, 8000.0), (0.0, 8000.0, 10_000.0, 8000.0), (0.0, 0.0, 0.0, 8000.0)]
+    {
+        f.push(wall(x0, y0, x1, y1, 0.0, 3000.0));
+    }
+    f.push(face([-500.0, -500.0, 3000.0], [11_000.0, 0.0, 0.0], [0.0, 4500.0, 4500.0 * k]));
+    f.push(face([-500.0, 8500.0, 3000.0], [11_000.0, 0.0, 0.0], [0.0, -4500.0, 4500.0 * k]));
+    let mut s = Session::new();
+    let pts = points(&f, 40.0);
+    let path = xyz("roof", "gable.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let r = run(&mut s, "scan_roofs", json!({"cloud": id, "apply": true}));
+    let roofs = r["roofs"].as_array().unwrap();
+    assert_eq!(roofs.len(), 1, "{r}");
+    let roof = &roofs[0];
+    assert_eq!(roof["kind"], "gable", "{roof}");
+    assert!((roof["eave"].as_f64().unwrap() - 3000.0).abs() <= 60.0, "{roof}");
+    assert!((roof["slope"].as_f64().unwrap() - 35.0).abs() <= 1.5, "{roof}");
+    assert_eq!(roof["gables"].as_array().map(Vec::len), Some(2), "{roof}");
+    let corners = roof["boundary"].as_array().unwrap();
+    assert_eq!(corners.len(), 4, "{roof}");
+    for c in corners {
+        let (x, y) = (c[0].as_f64().unwrap(), c[1].as_f64().unwrap());
+        assert!(
+            ((x + 500.0).abs() < 150.0 || (x - 10_500.0).abs() < 150.0) && ((y + 500.0).abs() < 150.0 || (y - 8500.0).abs() < 150.0),
+            "{roof}"
+        );
+    }
+    let made = r["made"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{r}");
+    let Some(crate::model::Element::Roof(built)) = s.model.elements.get(made[0].as_u64().unwrap()) else { panic!("no roof made: {r}") };
+    assert!((built.slope - 35.0).abs() <= 1.5 && built.gables.len() == 2, "{built:?}");
+    // Its top at the eaves is where the scan's is: its underside there, and its type's thickness square to the slope.
+    let t = s.model.types.roof.get(&built.type_name).map_or(0.0, |t| t.thickness);
+    let top = s.model.elevation(built.level) + built.offset + t / built.slope.to_radians().cos();
+    assert!((top - 3000.0).abs() <= 60.0, "{top} {built:?}");
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

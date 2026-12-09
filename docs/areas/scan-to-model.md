@@ -131,6 +131,37 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   level named by number and each new one is numbered again from the lowest up among all the levels (`renumber`, on by
   default); a level the user named keeps its name. And each wall (`from`, `to`, `thickness`) on `level`, `height` tall, of a wall type as
   thick, all in one step. The desktop's window builds through it.
+- <a id="roofs"></a>**`scan_roofs {cloud, spacing?, min_area?, apply?}`.** Finds the roofs over the whole scan.
+  **How `scan_roofs` decides** (`scan_model/roofs.rs`):
+  - **The top seen from above.** The highest point in each 100 mm cell of plan. The ground is the 2nd percentile of the
+    tops; a cell 2.2 m over it whose top faces up (its 3×3 neighbours' plane within 15 mm, sloping under 70°) may be a roof.
+  - **Planes.** Cells grow into planes from the flattest seeds (normals within 10°, heights within 60 mm of the plane,
+    refitted as it grows); a plane of under `min_area` (2 m²), or a strip with few cells two cells inside it all round (a
+    gutter, a ridge's capping, an eave's edge), is left out.
+  - **Roofs.** Two planes are one roof where their heights agree (within 150 mm) halfway between cells up to three apart,
+    along three cells at least: across a ridge, a hip or a valley, whose cells are too bent for either plane.
+  - **Its outline.** The roof's cells' outer edge, simplified, laid along its main directions (edges within 12° snapped,
+    short ones and corners its hips cut off dropped), kept only where it stays a simple outline.
+  - **Each edge** takes the slope of the plane just inside it, seen square to the edge; an edge along a plane's fall line,
+    or one no plane drops to, is a gable. The eaves are the edges' heights' weighted median; the kind is flat, shed,
+    gable, hip or complex.
+  - **Eaves on their planes.** Each eave edge is laid on the line where the plane inside it crosses the eaves' height (if
+    it runs within 25° of it and lies within 1.5 m), a short step of a ragged eave between two such pieces is left out, and
+    edges on one line become one: the faces the `roof` command makes are then the scanned planes, though the eaves of a
+    gable at different heights move the higher one's edge out. Kept where it fits better.
+  - **Fit.** The roof its outline and slopes make, by the straight skeleton as the `roof` command builds it, is compared
+    with the tops (`fit`, mm); over 150 mm, or eaves 300 mm apart, lower its confidence. Over 400 mm it is taken for
+    several roofs (wings at other heights, a dormer, a roof beside it) and split where its planes meet along the fewest
+    cells, again until each part fits or is one plane.
+  - **Building it.** A roof by footprint of the project's roof type on the highest level a metre under the eaves, its
+    `offset` set so its top lies at the scan's eaves, the slopes per edge and the gables as found; a flat one flat.
+  - **On the second test project** (two scans of a town block: gable, hip, shed and flat roofs and a hall with a rounded
+    hip end), it reads 180,000 cells in about a second and finds 30 roofs on one scan. The planes are right, the rounded
+    end's fan of planes among them; the outlines of small and separate roofs are right; flat pieces are terraces and
+    canopies as well as roofs. Not yet right: a big roof whose planes don't make one footprint (the hall's gable beside its
+    rounded end, wings at other heights) comes out split into sheds, and a few outlines keep a spike where cells of
+    a neighbour joined them. Review decides; the next steps are a roof joining another (`join`) for wings and dormers,
+    and eaves at different heights.
 - **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
 - **`scan_openings {cloud, walls?, apply?}`.**
   - Rasters each wall's face from the points near it and finds gaps.
