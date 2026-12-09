@@ -151,23 +151,30 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     gable at different heights move the higher one's edge out. Kept where it fits better.
   - **Fit.** The roof its outline and slopes make, by the straight skeleton as the `roof` command builds it, is compared
     with the tops (`fit`, mm); over 150 mm, or eaves 300 mm apart, lower its confidence.
-  - **Plane by plane.** A roof whose planes make no one footprint within 150 mm (wings at other heights, eaves at
-    different heights, a rounded end, a dormer) is given as its planes, each a roof of its own with the roof's `group` and
-    `group_kind`. Each takes its cells and the cells between it and its neighbours whose top it lies nearest; its outline
-    is their hull where that covers at most a third more (a roof's plane is nearly always convex, so what bit into its
-    edge doesn't), else their outline, laid along its directions and those of the lines it meets its neighbours along,
-    with 12 edges at most. Each edge with a neighbour beyond it is moved onto the line the two planes meet along (a ridge,
-    a hip, a valley), its lowest edge along its level line is its eave, and the others are gables; an outline narrower
-    than 300 mm on average is a sliver and left out. Its `heights` are its top's at each corner.
+  - **One roof, folded.** A roof whose planes make no one footprint within 150 mm (wings at other heights, eaves at
+    different heights, a rounded end, a dormer) is still one roof: its outline round all its cells (each plane taking the
+    cells between it and its neighbours whose top it lies nearest), each corner at the height of the plane nearest it, and
+    `folds`, the lines it folds along: where two planes lie side by side (within 400 mm of the line they meet along; farther,
+    one steps over the other and there is no fold), the stretch of that line, ends within a metre one point (where their
+    lines cross: three planes meeting), or a corner of the outline; a free end runs on to the outline within 2 m, and a
+    fold is cut to the parts inside the outline.
+  - **Plane by plane,** where its outline can't be read so: each plane a roof of its own, with the roof's `group` and
+    `group_kind`. Its outline is its cells' hull where that covers at most a third more (a roof's plane is nearly always
+    convex, so what bit into its edge doesn't), else their outline, laid along its directions and those of the lines it
+    meets its neighbours along, with 12 edges at most; an edge with a neighbour beyond it moved onto the line they meet
+    along, its lowest edge along its level line its eave, the others gables; narrower than 300 mm on average, a sliver,
+    left out.
   - **Building it.** A roof by footprint of the project's roof type on the highest level a metre under the eaves, its
     `offset` set so its top lies at the scan's eaves, the slopes per edge and the gables as found; a flat one flat. A
-    plane of a roof built plane by plane is a flat roof whose corners are raised to its `heights` (`edit_shape`), so it is
-    its plane whatever its outline: the `roof` command's slopes can't reach every part of an outline the plane covers.
+    folded roof (or a plane on its own) is a flat roof whose corners are raised to its `heights` and which folds along its
+    `folds` (`edit_shape`): the `roof` command's slopes can't make such a roof, nor reach every part of an outline a plane
+    covers. Where a shape is refused (folds crossing), its corners alone are raised, else it stays flat, so one roof never
+    stops the others being built.
   - **On the second test project** (two scans of a town block: gable, hip, shed and flat roofs and a hall with a rounded
-    hip end), it reads 180,000 cells in about a second and finds 43 roofs and planes on one scan. The hall's gable and its
-    rounded end come out as their planes meeting on the ridge and the hips; the small roofs, sheds and flat roofs with
-    clean outlines. Still to judge in review: flat pieces that are terraces and canopies, a few strips along ridges, and
-    the fan of narrow planes a rounded end is.
+    hip end), it reads 180,000 cells in about a second and finds 22 roofs on one scan, each one element. The hall is one
+    roof folding along its ridge and hips, its rounded end a fan of folds; the small roofs, sheds and flat roofs have clean
+    outlines. Still to judge in review: flat pieces that are terraces and canopies, and a few faces that fold slightly
+    where a corner took the height of a neighbouring plane.
 - **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
 - **`scan_openings {cloud, walls?, apply?}`.**
   - Rasters each wall's face from the points near it and finds gaps.

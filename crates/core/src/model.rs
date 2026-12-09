@@ -11816,6 +11816,17 @@ impl Model {
         warnings
     }
 
+    /// Whether roof `r`'s shape (its points and split lines) is one it can have, what's wrong with it if not; `who` names it.
+    pub(crate) fn roof_shape_ok(&self, who: &str, r: &Roof) -> Result<(), String> {
+        if r.shape.is_empty() {
+            return Ok(());
+        }
+        if let Some(why) = r.unshapeable() {
+            return Err(format!("{who}: {why}"));
+        }
+        shape_ok(who, &self.roof_as_floor(r), Variable::of(self.type_layers("roof", &r.type_name)))
+    }
+
     /// Everything that must hold between commands: references resolve, geometry is finite and
     /// not degenerate, doors and windows fit their walls and don't overlap.
     pub fn check(&self) -> Result<(), String> {
@@ -14240,12 +14251,7 @@ impl Model {
                     }
                 }
                 crate::sketch::check(&who, &r.sketch)?;
-                if !r.shape.is_empty() {
-                    if let Some(why) = r.unshapeable() {
-                        return Err(format!("{who}: {why}"));
-                    }
-                    shape_ok(&who, &self.roof_as_floor(r), Variable::of(self.type_layers("roof", &r.type_name)))?;
-                }
+                self.roof_shape_ok(&who, r)?;
                 self.roof_pieces(r).map_err(|e| format!("{who}: {e}"))?;
                 crate::framing::roof::check(self, r).map_err(|e| format!("{who}: {e}"))?;
             }

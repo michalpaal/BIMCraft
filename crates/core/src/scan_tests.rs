@@ -862,7 +862,7 @@ fn scan_roofs_finds_a_gable_roof_its_slopes_and_gables_and_builds_it_with_its_to
 }
 
 #[test]
-fn scan_roofs_builds_a_gable_whose_eaves_stand_at_different_heights_as_its_two_planes_up_to_its_ridge() {
+fn scan_roofs_builds_a_gable_whose_eaves_stand_at_different_heights_as_one_roof_folding_along_its_ridge() {
     // 10 by 8 m at 35°, the south eave at 3000, the north at 3600, each 500 out from the walls.
     let k = 35_f64.to_radians().tan();
     let ridge_y = (600.0 / k + 9000.0) / 2.0 - 500.0;
@@ -882,25 +882,23 @@ fn scan_roofs_builds_a_gable_whose_eaves_stand_at_different_heights_as_its_two_p
     let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
     let r = run(&mut s, "scan_roofs", json!({"cloud": id, "apply": true}));
     let roofs = r["roofs"].as_array().unwrap();
-    assert_eq!(roofs.len(), 2, "{r}");
-    assert!(roofs.iter().all(|x| x["group"] == roofs[0]["group"] && x["group_kind"] == "gable"), "{r}");
+    assert_eq!(roofs.len(), 1, "{r}");
+    assert_eq!(roofs[0]["kind"], "gable", "{r}");
     let made = r["made"].as_array().unwrap();
-    assert_eq!(made.len(), 2, "{r}");
-    let mut eaves = Vec::new();
-    for m in made {
-        let Some(crate::model::Element::Roof(built)) = s.model.elements.get(m.as_u64().unwrap()) else { panic!("no roof made: {r}") };
-        let t = s.model.types.roof.get(&built.type_name).map_or(0.0, |t| t.thickness);
-        let base = s.model.elevation(built.level) + built.offset + t;
-        let z: Vec<f64> =
-            built.boundary.iter().map(|c| base + built.shape.points.iter().find(|p| p.at.dist(*c) < 1.0).map_or(0.0, |p| p.z)).collect();
-        let (lo, hi) = (z.iter().copied().fold(f64::INFINITY, f64::min), z.iter().copied().fold(f64::NEG_INFINITY, f64::max));
-        // Each from its eave up to the ridge, where it meets the other.
-        assert!((hi - ridge_z).abs() <= 60.0, "{hi} {ridge_z} {built:?}");
-        eaves.push(lo);
-    }
+    assert_eq!(made.len(), 1, "{r}");
+    let Some(crate::model::Element::Roof(built)) = s.model.elements.get(made[0].as_u64().unwrap()) else { panic!("no roof made: {r}") };
+    let t = s.model.types.roof.get(&built.type_name).map_or(0.0, |t| t.thickness);
+    let base = s.model.elevation(built.level) + built.offset + t;
+    // One roof, folding along its ridge, from its eaves (within a cell of the scan's: its points scatter a little past
+    // them) up to the ridge.
+    assert_eq!(built.shape.lines.len(), 1, "{built:?}");
+    let line = &built.shape.lines[0];
+    assert!((line.a.1 - ridge_y).abs() <= 80.0 && (line.b.1 - ridge_y).abs() <= 80.0, "{ridge_y} {built:?}");
+    let at = |q: crate::geom::P2| base + built.shape.points.iter().find(|p| p.at.dist(q) < 1.0).map_or(0.0, |p| p.z);
+    assert!((at(line.a) - ridge_z).abs() <= 60.0 && (at(line.b) - ridge_z).abs() <= 60.0, "{ridge_z} {built:?}");
+    let mut eaves: Vec<f64> = built.boundary.iter().map(|c| at(*c)).collect();
     eaves.sort_by(f64::total_cmp);
-    // Within a cell of the scan's eaves (100 mm out, 70 down at 35°): its points scatter a little past them.
-    assert!((eaves[0] - 3000.0).abs() <= 80.0 && (eaves[1] - 3600.0).abs() <= 80.0, "{eaves:?} {r}");
+    assert!((eaves[0] - 3000.0).abs() <= 80.0 && (eaves[3] - 3600.0).abs() <= 80.0, "{eaves:?} {r}");
 }
 
 /// The levels' names, lowest first.

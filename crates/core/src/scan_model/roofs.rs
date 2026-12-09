@@ -38,6 +38,13 @@ const SHIFT: f64 = 300.0;
 const TO_MEETING: f64 = 1500.0;
 /// A step in a ragged eave shorter than this is left out of its outline, mm.
 const STEP_OUT: f64 = 1500.0;
+/// How far a stretch where two planes lie side by side may lie from the line they meet along to fold along it, mm: farther,
+/// they step, one over the other.
+const FOLD_OFF: f64 = 400.0;
+/// Ends of folds nearer than this are one point, mm: where three planes meet, or a fold meets the outline's corner.
+const JUNCTION: f64 = 1000.0;
+/// How far a fold's free end runs on to reach the outline, mm.
+const EXTEND: f64 = 2000.0;
 /// A plane's outline narrower than this on average (twice its area over its perimeter), mm, is a sliver.
 const SLIVER: f64 = 300.0;
 /// How much more a plane's cells' hull may cover than they do to be its outline.
@@ -94,6 +101,8 @@ pub struct RoofFound {
     /// A plane of such a roof: its top's height (the model's) at each corner of `boundary`, which it is built by (a flat roof
     /// whose corners are raised to them), however its outline runs; empty for a roof built by its slopes.
     pub heights: Vec<f64>,
+    /// The lines such a roof folds along (its ridges, hips and valleys), each end with its height (the model's).
+    pub folds: Vec<[[f64; 3]; 2]>,
     /// Its planes' cells (x and y over [`ROOF_CELL`]), each with the plane's number among its planes: what it was read from,
     /// for drawing a review.
     pub cells: Vec<([i64; 2], usize)>,
@@ -234,6 +243,13 @@ fn from_tops(tops: &HashMap<Cell, [f64; 3]>, min_area: f64, progress: Option<&Pr
         }
         let kind = (members.len() > 1).then(|| kind_of(&members, &patches));
         let region = regions(&members, &patches, &cells);
+        // One roof whose top folds where its planes meet; failing that, each plane on its own.
+        if let Some(k) = kind
+            && let Some(g) = describe_folded(&members, &region, &patches, k)
+        {
+            found.push(g);
+            continue;
+        }
         let before = found.len();
         for &i in &members {
             found.extend(describe_plane(i, &region, &patches, &cells));
@@ -461,6 +477,202 @@ fn meeting(p: &Patch, q: &Patch) -> Option<([f64; 2], [f64; 2])> {
     Some(([-c * ga / l2, -c * gb / l2], [-gb / l, ga / l]))
 }
 
+/// A roof of `members` as one, built flat and its top raised to its planes: its outline round all its cells (`region`),
+/// each corner at the height of the plane nearest it, and folding along the lines its planes meet along where they lie
+/// side by side (its ridges, hips and valleys), their ends where three planes meet one point, at a corner of its outline
+/// when near one. Its kind `kind`. None where its outline can't be read.
+fn describe_folded(members: &[usize], region: &HashMap<Cell, usize>, patches: &[Patch], kind: &'static str) -> Option<RoofFound> {
+    use crate::geom::{self, P2};
+    let parts: Vec<&Patch> = members.iter().filter_map(|&i| patches.get(i)).collect();
+    let area: HashSet<Cell> = region.keys().copied().collect();
+    let ring = outer_loop(&area)?;
+    let outline = simplify(&ring, SIMPLIFY);
+    let dirs = directions(&parts, &outline);
+    let boundary = [1.0, 2.0, 4.0]
+        .into_iter()
+        .map(|k| snapped(&simplify(&ring, SIMPLIFY * k), &dirs))
+        .chain([2.0, 1.0].into_iter().map(|k| simplify(&ring, SIMPLIFY * k)))
+        .find(|b| simple(b))?;
+    // The plane nearest a point: its cell's, or the nearest cell's within three.
+    let plane_at = |q: [f64; 2]| -> Option<&Patch> {
+        let c = cell_of(q);
+        (0..=3_i64)
+            .find_map(|r| {
+                let mut best: Option<(f64, usize)> = None;
+                for i in -r..=r {
+                    for j in -r..=r {
+                        if let Some(&k) = region.get(&(c.0 + i, c.1 + j)) {
+                            let m = middle((c.0 + i, c.1 + j));
+                            let d = (m[0] - q[0]).hypot(m[1] - q[1]);
+                            if best.is_none_or(|b| d < b.0) {
+                                best = Some((d, k));
+                            }
+                        }
+                    }
+                }
+                best.map(|b| b.1)
+            })
+            .and_then(|k| patches.get(k))
+    };
+    let heights: Vec<f64> = boundary.iter().map(|c| plane_at(*c).map(|p| p.z(*c))).collect::<Option<_>>()?;
+    // Where each two planes lie side by side, the line they meet along over that stretch.
+    let mut sides: BTreeMap<(usize, usize), Vec<[f64; 2]>> = BTreeMap::new();
+    let mut keys: Vec<&Cell> = region.keys().collect();
+    keys.sort_unstable();
+    for c in keys {
+        let Some(&p) = region.get(c) else { continue };
+        for k in [(c.0 + 1, c.1), (c.0, c.1 + 1)] {
+            if let Some(&q) = region.get(&k).filter(|q| **q != p) {
+                let (a, b) = (middle(*c), middle(k));
+                sides.entry((p.min(q), p.max(q))).or_default().push([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+            }
+        }
+    }
+    let mut lines: Vec<([f64; 2], [f64; 2], usize, usize)> = Vec::new();
+    for ((i, j), at) in &sides {
+        let (Some(p), Some(q)) = (patches.get(*i), patches.get(*j)) else { continue };
+        if at.len() < 2 * MEET {
+            continue;
+        }
+        let Some((o, d)) = meeting(p, q) else { continue };
+        // Where they lie apart from the line (a step, not a fold), it isn't one.
+        let mut off: Vec<f64> = at.iter().map(|m| ((m[0] - o[0]) * d[1] - (m[1] - o[1]) * d[0]).abs()).collect();
+        if super::median(&mut off).is_none_or(|m| m > FOLD_OFF) {
+            continue;
+        }
+        let t: Vec<f64> = at.iter().map(|m| (m[0] - o[0]) * d[0] + (m[1] - o[1]) * d[1]).collect();
+        let (lo, hi) = (t.iter().copied().fold(f64::INFINITY, f64::min), t.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        let (lo, hi) = (lo - ROOF_CELL, hi + ROOF_CELL);
+        if hi - lo < SHORTEST {
+            continue;
+        }
+        lines.push(([o[0] + d[0] * lo, o[1] + d[1] * lo], [o[0] + d[0] * hi, o[1] + d[1] * hi], *i, *j));
+    }
+    // Ends near each other one point, where their lines cross if they do; ends near a corner of the outline that corner.
+    let mut ends: Vec<[f64; 2]> = lines.iter().flat_map(|l| [l.0, l.1]).collect();
+    let n_ends = ends.len();
+    // Whether an end meets another's, or a corner: one that doesn't runs on to the outline if near it.
+    let mut joined = vec![false; n_ends];
+    let mut cluster: Vec<usize> = (0..n_ends).collect();
+    for a in 0..n_ends {
+        for b in 0..a {
+            if (ends[a][0] - ends[b][0]).hypot(ends[a][1] - ends[b][1]) <= JUNCTION {
+                let (ra, rb) = (cluster[a], cluster[b]);
+                for c in cluster.iter_mut() {
+                    if *c == ra {
+                        *c = rb;
+                    }
+                }
+            }
+        }
+    }
+    for r in 0..n_ends {
+        let group: Vec<usize> = (0..n_ends).filter(|k| cluster[*k] == r).collect();
+        if group.len() < 2 {
+            continue;
+        }
+        let mean = group.iter().fold([0.0, 0.0], |m, k| [m[0] + ends[*k][0] / group.len() as f64, m[1] + ends[*k][1] / group.len() as f64]);
+        // Their lines' crossings near it, averaged: where the planes meet in a point.
+        let mut crossings = Vec::new();
+        for (x, &a) in group.iter().enumerate() {
+            for &b in group.iter().skip(x + 1) {
+                let (la, lb) = (&lines[a / 2], &lines[b / 2]);
+                if let Some(c) =
+                    geom::line_intersection(P2(la.0[0], la.0[1]), P2(la.1[0], la.1[1]), P2(lb.0[0], lb.0[1]), P2(lb.1[0], lb.1[1]))
+                    && (c.0 - mean[0]).hypot(c.1 - mean[1]) <= JUNCTION
+                {
+                    crossings.push([c.0, c.1]);
+                }
+            }
+        }
+        let point = if crossings.is_empty() {
+            mean
+        } else {
+            crossings.iter().fold([0.0, 0.0], |m, c| [m[0] + c[0] / crossings.len() as f64, m[1] + c[1] / crossings.len() as f64])
+        };
+        for k in group {
+            ends[k] = point;
+            joined[k] = true;
+        }
+    }
+    for (e, j) in ends.iter_mut().zip(joined.iter_mut()) {
+        if let Some(c) = boundary.iter().find(|c| (c[0] - e[0]).hypot(c[1] - e[1]) <= JUNCTION) {
+            *e = *c;
+            *j = true;
+        }
+    }
+    // Each line kept to the outline: cut where it crosses it, its pieces inside kept.
+    let ring_p: Vec<P2> = boundary.iter().map(|c| P2(c[0], c[1])).collect();
+    let mut folds = Vec::new();
+    for (k, l) in lines.iter().enumerate() {
+        let (Some(&a), Some(&b)) = (ends.get(2 * k), ends.get(2 * k + 1)) else { continue };
+        let (Some(p), Some(q)) = (patches.get(l.2), patches.get(l.3)) else { continue };
+        // A free end run on as far as the outline, within [`EXTEND`].
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]).max(1.0);
+        let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+        let run_on = |e: [f64; 2], dir: [f64; 2]| -> [f64; 2] {
+            let far = P2(e[0] + dir[0] * EXTEND, e[1] + dir[1] * EXTEND);
+            geom::ring_edges(&ring_p)
+                .filter_map(|(c, d)| geom::crossing(P2(e[0], e[1]), far, c, d))
+                .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t))))
+                .map_or(e, |t| [e[0] + dir[0] * EXTEND * t, e[1] + dir[1] * EXTEND * t])
+        };
+        let a = if joined.get(2 * k) == Some(&true) { a } else { run_on(a, [-u[0], -u[1]]) };
+        let b = if joined.get(2 * k + 1) == Some(&true) { b } else { run_on(b, u) };
+        let (pa, pb) = (P2(a[0], a[1]), P2(b[0], b[1]));
+        let mut cuts: Vec<f64> = geom::ring_edges(&ring_p).filter_map(|(c, d)| geom::crossing(pa, pb, c, d)).collect();
+        cuts.extend([0.0, 1.0]);
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+        let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        for w in cuts.windows(2) {
+            let (s0, s1) = (at(w[0]), at(w[1]));
+            let mid = at((w[0] + w[1]) / 2.0);
+            if !geom::contains(&ring_p, P2(mid[0], mid[1])) || (s1[0] - s0[0]).hypot(s1[1] - s0[1]) < SHORTEST {
+                continue;
+            }
+            let z = |e: [f64; 2]| (p.z(e) + q.z(e)) / 2.0;
+            folds.push([[s0[0], s0[1], z(s0)], [s1[0], s1[1], z(s1)]]);
+        }
+    }
+    // An end at a corner of the outline at the corner's height, so the two agree.
+    for f in &mut folds {
+        for e in f.iter_mut() {
+            if let Some(k) = boundary.iter().position(|c| c[0] == e[0] && c[1] == e[1])
+                && let Some(h) = heights.get(k)
+            {
+                e[2] = *h;
+            }
+        }
+    }
+    let sloped = parts.iter().filter(|p| p.slope() >= FLAT).count();
+    let cells_n: usize = parts.iter().map(|p| p.cells.len()).sum();
+    let rms = (parts.iter().map(|p| p.plane.rms.powi(2) * p.cells.len() as f64).sum::<f64>() / cells_n.max(1) as f64).sqrt();
+    let eave = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut sloped_slopes: Vec<f64> = parts.iter().filter(|p| p.slope() >= FLAT).map(|p| p.slope()).collect();
+    let slope = super::median(&mut sloped_slopes).unwrap_or(0.0);
+    let n = boundary.len();
+    Some(RoofFound {
+        area: area.len() as f64 * ROOF_CELL * ROOF_CELL / 1e6,
+        boundary,
+        eave,
+        slopes: vec![slope; n],
+        gables: Vec::new(),
+        kind,
+        planes: parts.len(),
+        sloped,
+        rms,
+        fit: rms,
+        confidence: 1.0,
+        reasons: Vec::new(),
+        group: None,
+        group_kind: None,
+        heights,
+        folds,
+        cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
+    })
+}
+
 /// The plane `i` alone as a roof by footprint: its cells of `region` outlined, each edge where another plane of its roof lies
 /// beyond it laid on the line where they meet, its lowest edge along its level line its eave, at its height there, the others
 /// gables, so the face the `roof` command makes is the plane. Flat, its outline at its height.
@@ -565,6 +777,7 @@ fn describe_plane(i: usize, region: &HashMap<Cell, usize>, patches: &[Patch], ce
         group: None,
         group_kind: None,
         heights: if flat { Vec::new() } else { boundary_heights },
+        folds: Vec::new(),
         cells: p.cells.iter().map(|c| ([c.0, c.1], 0)).collect(),
     })
 }
@@ -828,6 +1041,7 @@ fn describe(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) ->
         group: None,
         group_kind: None,
         heights: Vec::new(),
+        folds: Vec::new(),
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
     })
 }
@@ -1056,7 +1270,8 @@ fn simple(ring: &[[f64; 2]]) -> bool {
     let at = |i: usize| p[i % n];
     for i in 0..n {
         let (a, b, c) = (at(i), at(i + 1), at(i + 2));
-        if (b - a).length() < 1.0 || ((b - a).cross(c - b).abs() < 1e-9 * (b - a).length() * (c - b).length() && (b - a).dot(c - b) < 0.0) {
+        if (b - a).length() < 10.0 || ((b - a).cross(c - b).abs() < 1e-9 * (b - a).length() * (c - b).length() && (b - a).dot(c - b) < 0.0)
+        {
             return false;
         }
         for j in i + 2..n {
@@ -1269,27 +1484,28 @@ mod tests {
     }
 
     #[test]
-    fn a_gable_roof_with_eaves_at_different_heights_is_built_as_its_two_planes_meeting_on_its_ridge() {
+    fn a_gable_roof_with_eaves_at_different_heights_is_one_roof_its_corners_at_their_heights_folding_along_its_ridge() {
         // 10 by 8 m at 35°, the south eave at 3000, the north at 3600: the ridge where the two meet, north of the middle.
         let k = 35_f64.to_radians().tan();
         let rect = [0.0, 0.0, 10_000.0, 8000.0];
         let t = with_ground(tops(rect, |_, y| (3000.0 + y * k).min(3600.0 + (8000.0 - y) * k)), rect);
         let ridge = (600.0 / k + 8000.0) / 2.0;
+        let ridge_z = 3000.0 + ridge * k;
         let r = from_tops(&t, 2.0, None);
-        assert_eq!(r.roofs.len(), 2, "{:#?}", r.roofs);
-        let group = r.roofs[0].group;
-        assert!(group.is_some() && r.roofs.iter().all(|x| x.group == group && x.group_kind == Some("gable")), "{:#?}", r.roofs);
-        let mut eaves: Vec<f64> = r.roofs.iter().map(|x| x.eave).collect();
-        eaves.sort_by(f64::total_cmp);
-        assert!((eaves[0] - 3000.0).abs() < 40.0 && (eaves[1] - 3600.0).abs() < 40.0, "{eaves:?}");
-        for x in &r.roofs {
-            assert_eq!(x.kind, "shed", "{x:#?}");
-            assert_eq!(x.slopes.iter().filter(|s| **s > 0.0).count(), 1, "{x:#?}");
-            assert!(x.slopes.iter().any(|s| (s - 35.0).abs() < 1.0), "{x:#?}");
-            // Its edge on the ridge, the whole length of it.
-            assert!(has_corner(x, [0.0, ridge]) && has_corner(x, [10_000.0, ridge]), "{ridge} {x:#?}");
-            assert!(x.fit < 30.0, "{x:#?}");
+        assert_eq!(r.roofs.len(), 1, "{:#?}", r.roofs);
+        let x = &r.roofs[0];
+        assert_eq!(x.kind, "gable", "{x:#?}");
+        assert_eq!(x.boundary.len(), 4, "{x:#?}");
+        for (c, z) in x.boundary.iter().zip(&x.heights) {
+            let want = if c[1] < ridge { 3000.0 + c[1] * k } else { 3600.0 + (8000.0 - c[1]) * k };
+            assert!((z - want).abs() < 40.0, "{c:?} {z} {want} {x:#?}");
         }
+        // It folds along its ridge, the whole length of it, at the ridge's height.
+        assert_eq!(x.folds.len(), 1, "{x:#?}");
+        let [a, b] = x.folds[0];
+        assert!((a[1] - ridge).abs() < 60.0 && (b[1] - ridge).abs() < 60.0, "{ridge} {x:#?}");
+        assert!((a[0] - b[0]).abs() > 9500.0, "{x:#?}");
+        assert!((a[2] - ridge_z).abs() < 40.0 && (b[2] - ridge_z).abs() < 40.0, "{ridge_z} {x:#?}");
     }
 
     #[test]

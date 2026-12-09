@@ -515,9 +515,10 @@ pub static ALL: &[Command] = &[
          edge's slope in `slopes` and the edges that are gables in `gables` (its plane runs along them, or rises to them), \
          `planes` and `sloped` (how many of its planes slope), `area` (m², seen from above), `rms` (how far its top strays from \
          its planes, mm), `fit` (from the roof its outline and slopes make, mm), a `confidence` from 0 to 1 and the \
-         `reasons` it isn't more, and where its planes make no one footprint (wings, eaves at different heights, a rounded end) each \
-         plane is a roof of its own, laid to meet the others where the scan's do: their `group` (a number) and `group_kind`, \
-         and `heights`, its top's at each corner, which it is built by (a flat roof, its corners raised to them); \
+         `reasons` it isn't more. A roof whose planes make no one footprint (wings, eaves at different heights, a rounded end) is \
+         built as one flat roof whose top is raised to its planes: `heights`, its top's at each corner, and `folds`, the lines \
+         it folds along (ridges, hips, valleys), each end [x, y, z]; one that can't be read so is given plane by plane, each a \
+         roof of its own with its `heights`, their `group` (a number) and `group_kind`; \
          and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
          a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
          scan's is, listed in `made`, all in one step",
@@ -12239,6 +12240,7 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 "reasons": r.reasons,
                 "group": r.group.map(|g| g + 1),
                 "heights": r.heights.iter().map(|h| round(*h)).collect::<Vec<f64>>(),
+                "folds": r.folds.iter().map(|f| f.map(|e| e.map(round))).collect::<Vec<_>>(),
                 "group_kind": r.group_kind,
             })
         })
@@ -12270,9 +12272,38 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
             let reply = roof(s, &q)?;
             let Some(made_id) = reply["id"].as_u64() else { continue };
             if !r.heights.is_empty() {
+                // Its corners raised to their heights, and its folds' ends, which it folds along; if the folds can't be
+                // drawn, its corners alone.
                 let lowest = r.heights.iter().copied().fold(f64::INFINITY, f64::min);
-                let points: Vec<Value> = r.boundary.iter().zip(&r.heights).map(|(at, z)| json!({"at": at, "z": z - lowest})).collect();
-                edit_shape(s, &json!({"id": made_id, "points": points}))?;
+                let mut points: Vec<Value> = r.boundary.iter().zip(&r.heights).map(|(at, z)| json!({"at": at, "z": z - lowest})).collect();
+                let corners = points.clone();
+                let mut taken: Vec<[f64; 2]> = r.boundary.clone();
+                for f in &r.folds {
+                    for e in f {
+                        if !taken.iter().any(|c| (c[0] - e[0]).hypot(c[1] - e[1]) < 2.0) {
+                            taken.push([e[0], e[1]]);
+                            points.push(json!({"at": [e[0], e[1]], "z": e[2] - lowest}));
+                        }
+                    }
+                }
+                let lines: Vec<Value> = r.folds.iter().map(|[a, b]| json!({"a": [a[0], a[1]], "b": [b[0], b[1]]})).collect();
+                // A shape it can't have (folds crossing, a point on another's line) is left for the next: the corners
+                // alone, then none, so one roof's never stops the others being built.
+                let shape_ok = |s: &Session| match s.model.elements.get(made_id) {
+                    Some(Element::Roof(built)) => s.model.roof_shape_ok("", built).is_ok() && s.model.roof_pieces(built).is_ok(),
+                    _ => false,
+                };
+                let tries = [json!({"id": made_id, "points": points, "lines": lines}), json!({"id": made_id, "points": corners})];
+                let mut shaped = false;
+                for t in &tries {
+                    if edit_shape(s, t).is_ok() && shape_ok(s) {
+                        shaped = true;
+                        break;
+                    }
+                }
+                if !shaped {
+                    reset_shape(s, &json!({"id": made_id}))?;
+                }
             }
             made.push(made_id);
         }
