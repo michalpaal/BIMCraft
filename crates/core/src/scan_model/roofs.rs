@@ -378,7 +378,7 @@ fn grow(cells: &HashMap<Cell, Top>, min_area: f64) -> Vec<Patch> {
 }
 
 /// The planes grouped into roofs: two meeting (cells within [`REACH`] of each other) at the same height along [`MEET`] cells at
-/// least are one roof. Each roof's planes, by index.
+/// least are one roof, but for a flat one at a sloping one's foot. Each roof's planes, by index.
 fn join(patches: &[Patch]) -> Vec<Vec<usize>> {
     let owner: HashMap<Cell, usize> = patches.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| (*c, i))).collect();
     let mut meets: BTreeMap<(usize, usize), usize> = BTreeMap::new();
@@ -419,8 +419,26 @@ fn join(patches: &[Patch]) -> Vec<Vec<usize>> {
         }
         i
     }
+    // A flat plane is one roof with a sloping one only at its top (a mansard's, the slope rising over where it lies): at a
+    // slope's foot, at its eaves' height, it is a roof of its own, a terrace's or a lower wing's.
+    let at_top = |f: &Patch, s: &Patch| {
+        let n = f.cells.len().max(1) as f64;
+        let m = f.cells.iter().fold([0.0, 0.0], |a, c| {
+            let q = middle(*c);
+            [a[0] + q[0] / n, a[1] + q[1] / n]
+        });
+        s.z(m) > f.z(m)
+    };
+    let together = |i: usize, j: usize| match (patches.get(i), patches.get(j)) {
+        (Some(p), Some(q)) => match (p.slope() < FLAT, q.slope() < FLAT) {
+            (true, false) => at_top(p, q),
+            (false, true) => at_top(q, p),
+            _ => true,
+        },
+        _ => false,
+    };
     for ((i, j), n) in meets {
-        if n >= MEET {
+        if n >= MEET && together(i, j) {
             let (a, b) = (find(&mut root, i), find(&mut root, j));
             if a != b
                 && let Some(x) = root.get_mut(a.max(b))
@@ -1630,6 +1648,32 @@ mod tests {
         if let Err(e) = folded_follows(x, &top, 110.0) {
             panic!("{e}: {x:#?}");
         }
+    }
+
+    #[test]
+    fn a_flat_roof_at_a_slope_s_foot_is_a_roof_of_its_own_and_the_slope_stays_whole() {
+        // A gable 10 by 8 m at 35°, its south eave at 3000; south of it, against that eave and at its height, a flat roof
+        // 10 by 5 m (a terrace or a lower wing's).
+        let k = 35_f64.to_radians().tan();
+        let gable = [0.0, 0.0, 10_000.0, 8000.0];
+        let mut t = tops(gable, |_, y| 3000.0 + y.min(8000.0 - y) * k);
+        t.extend(tops([0.0, -5000.0, 10_000.0, 0.0], |_, _| 3000.0));
+        let t = with_ground(t, [0.0, -5000.0, 10_000.0, 8000.0]);
+        let r = from_tops(&t, 2.0, None);
+        assert_eq!(r.roofs.len(), 2, "{:#?}", r.roofs);
+        let gable = r.roofs.iter().find(|x| x.kind == "gable").expect("the gable, whole");
+        assert!(gable.group.is_none() && gable.folds.len() <= 1, "{gable:#?}");
+        assert!(r.roofs.iter().any(|x| x.kind == "flat" && x.group.is_none()), "{:#?}", r.roofs);
+    }
+
+    #[test]
+    fn a_mansard_roof_s_flat_top_is_one_roof_with_its_steep_sides() {
+        // 12 by 10 m, its sides rising at 70° from 3000 for 2 m in, its top flat over them.
+        let k = 70_f64.to_radians().tan();
+        let rect = [0.0, 0.0, 12_000.0, 10_000.0];
+        let t = with_ground(tops(rect, |x, y| 3000.0 + x.min(12_000.0 - x).min(y).min(10_000.0 - y).min(2000.0) * k), rect);
+        let r = from_tops(&t, 2.0, None);
+        assert_eq!(r.roofs.len(), 1, "{:#?}", r.roofs);
     }
 
     #[test]

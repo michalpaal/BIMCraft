@@ -169,6 +169,10 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     more under the other's eaves), 60 m² at most and at most half the other, may be a terrace, a balcony or a canopy as well
     as a lower roof: its confidence is cut to 0.6, with the reason, so review sees it first. A larger one is a lower
     building's roof.
+  - **A flat plane at a slope's foot.** A flat plane is one roof with a sloping one only at its top, the slope rising over
+    where it lies (a mansard's flat top); at a slope's foot, at its eaves' height, it is a roof of its own, a terrace's or
+    a lower wing's, and the slope stays whole (on the second test project a long shed roof had folded into a fan with the
+    flat roof below it).
   - **Falls and spikes.** A flat roof's planes falling to its drains (each under 5°) are one flat roof, built level at their
     middle, while its top falls 600 mm at most. An outline's corner turning back sharper than 20° (a finger of cells out of
     the roof, a slit into it) is left out, after simplifying and after laying it along its directions.
