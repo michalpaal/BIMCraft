@@ -519,7 +519,9 @@ pub static ALL: &[Command] = &[
          `reasons` it isn't more. A roof whose planes make no one footprint (wings, eaves at different heights, a rounded end) is \
          built as one flat roof whose top is raised to its planes: `heights`, its top's at each corner, and `folds`, the lines \
          it folds along (ridges, hips, valleys), each end [x, y, z]; one that can't be read so is given plane by plane, each a \
-         roof of its own with its `heights`, their `group` (a number) and `group_kind`; \
+         roof of its own with its `heights`, their `group` (a number) and `group_kind`; each roof's `lit`, its points' \
+         intensity in the middle (0 to 255), if the scan has them; `dropped`, roofs left out with `why` (points faint \
+         against the roofs', under a third of theirs: what a pane of glass mirrors); \
          and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
          a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
          scan's is, listed in `made`, all in one step",
@@ -12245,10 +12247,18 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 "heights": r.heights,
                 "folds": r.folds,
                 "group_kind": r.group_kind,
+                "lit": r.lit.map(round),
             })
         })
         .collect();
-    let mut out = json!({"cloud": id, "ground": round(found.ground), "cells": found.cells, "roofs": roofs});
+    let dropped: Vec<Value> = found
+        .dropped
+        .iter()
+        .map(|r| {
+            json!({"boundary": r.boundary, "eave": round(r.eave), "area": tenth(r.area), "kind": r.kind, "lit": r.lit.map(round), "why": r.reasons.last()})
+        })
+        .collect();
+    let mut out = json!({"cloud": id, "ground": round(found.ground), "cells": found.cells, "roofs": roofs, "dropped": dropped});
     if let Some(keys) = apply {
         let most = found.roofs.len();
         if let Some(keys) = &keys

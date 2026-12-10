@@ -437,7 +437,7 @@ const ROUND: f64 = 0.5;
 const HANGING: f64 = 0.2;
 /// A face seen from one side whose points' middle intensity is under this share of the scan's walls' is faint: glass, or what
 /// a pane of glass mirrors, and no wall.
-const FAINT: f64 = 0.33;
+pub(crate) const FAINT: f64 = 0.33;
 /// How far a face must run beside another for it to be taken for its wall's other face, when they don't pair.
 const BESIDE: f64 = 300.0;
 /// How thick a wall may be, its two faces this far apart, mm.

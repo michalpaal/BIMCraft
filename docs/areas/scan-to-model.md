@@ -173,6 +173,10 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     where it lies (a mansard's flat top); at a slope's foot, at its eaves' height, it is a roof of its own, a terrace's or
     a lower wing's, and the slope stays whole (on the second test project a long shed roof had folded into a fan with the
     flat roof below it).
+  - **Reflections.** Each roof's `lit` is its points' intensity in the middle; one under a third of the roofs' (in the
+    middle) is what a pane of glass mirrors, or glass, and is left out, listed in `dropped` with why. A scan without
+    intensities keeps every roof. On the second test project it leaves out 3 (11 to 29 against the roofs' 120): a long strip
+    standing alone in a yard and two small pieces by the hall.
   - **Falls and spikes.** A flat roof's planes falling to its drains (each under 5°) are one flat roof, built level at their
     middle, while its top falls 600 mm at most. An outline's corner turning back sharper than 20° (a finger of cells out of
     the roof, a slit into it) is left out, after simplifying and after laying it along its directions.

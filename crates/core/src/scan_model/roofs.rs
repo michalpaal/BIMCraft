@@ -118,12 +118,16 @@ pub struct RoofFound {
     /// Its planes' cells (x and y over [`ROOF_CELL`]), each with the plane's number among its planes: what it was read from,
     /// for drawing a review.
     pub cells: Vec<([i64; 2], usize)>,
+    /// How bright its points are, in the middle (0 to 255 over the scan's range), if the scan has intensities.
+    pub lit: Option<f64>,
 }
 
 /// The roofs of a scan, and what was read: the ground's height (the model's) and the cells of the scan's top.
 #[derive(Clone, Debug)]
 pub struct Roofs {
     pub roofs: Vec<RoofFound>,
+    /// What was found and left out, each with why: a roof whose points are faint.
+    pub dropped: Vec<RoofFound>,
     pub ground: f64,
     pub cells: usize,
 }
@@ -192,10 +196,12 @@ pub fn roofs(model: &Model, pc: &PointCloud, spacing: f64, min_area: f64, progre
         p.stage("Reading the scan's top", 0);
     }
     let (lo, hi) = cloud.bounds();
-    let read = cloud.points_in(lo, hi, spacing, super::READ_MOST, progress)?;
+    let (read, levels) = cloud.points_lit_in(lo, hi, spacing, super::READ_MOST, progress)?;
     let place = model.cloud_place(pc);
     let mut tops: HashMap<Cell, [f64; 3]> = HashMap::new();
-    for p in &read {
+    // Each cell's top point's intensity, if the scan has them.
+    let mut lit: HashMap<Cell, u8> = HashMap::new();
+    for (i, p) in read.iter().enumerate() {
         let q = place(*p);
         if !q.iter().all(|v| v.is_finite()) {
             continue;
@@ -204,13 +210,41 @@ pub fn roofs(model: &Model, pc: &PointCloud, spacing: f64, min_area: f64, progre
         if tops.len() >= MOST_CELLS && !tops.contains_key(&c) {
             continue;
         }
-        let e = tops.entry(c).or_insert(q);
+        let e = tops.entry(c).or_insert([q[0], q[1], f64::NEG_INFINITY]);
         if q[2] > e[2] {
             *e = q;
+            if let Some(l) = levels.as_ref().and_then(|l| l.get(i)) {
+                lit.insert(c, *l);
+            }
         }
     }
     drop(read);
-    Ok(from_tops(&tops, min_area, progress))
+    let mut found = from_tops(&tops, min_area, progress);
+    found.dropped = faint(&mut found, &lit);
+    Ok(found)
+}
+
+/// Each roof's brightness, its cells' tops' intensities in the middle; and those faint against the roofs' (under
+/// [`super::FAINT`] of theirs, in the middle) taken out and given back: what a pane of glass mirrors, or glass, and no roof.
+/// A scan without intensities (`lit` empty) leaves them all.
+fn faint(found: &mut Roofs, lit: &HashMap<Cell, u8>) -> Vec<RoofFound> {
+    if lit.is_empty() {
+        return Vec::new();
+    }
+    let of = |r: &RoofFound| -> Vec<f64> { r.cells.iter().filter_map(|(c, _)| lit.get(&(c[0], c[1])).map(|l| f64::from(*l))).collect() };
+    for r in &mut found.roofs {
+        r.lit = super::median_of(&mut of(r));
+    }
+    let Some(bright) = super::median_of(&mut found.roofs.iter().flat_map(of).collect::<Vec<f64>>()) else { return Vec::new() };
+    let (dim, kept): (Vec<RoofFound>, Vec<RoofFound>) =
+        std::mem::take(&mut found.roofs).into_iter().partition(|r| r.lit.is_some_and(|l| l < bright * super::FAINT));
+    found.roofs = kept;
+    dim.into_iter()
+        .map(|mut r| {
+            r.reasons.push("its points are faint: what a pane of glass mirrors, or glass");
+            r
+        })
+        .collect()
 }
 
 /// The roofs in the scan's top, `tops` the highest point of each cell.
@@ -275,7 +309,7 @@ fn from_tops(tops: &HashMap<Cell, [f64; 3]>, min_area: f64, progress: Option<&Pr
         }
     }
     terraces(&mut found);
-    Roofs { roofs: found, ground, cells: tops.len() }
+    Roofs { roofs: found, dropped: Vec::new(), ground, cells: tops.len() }
 }
 
 /// A flat roof against a higher roof's side (its outline within [`BESIDE`] of the other's, its top [`BELOW`] under the other's
@@ -733,6 +767,7 @@ fn describe_folded(members: &[usize], region: &HashMap<Cell, usize>, patches: &[
         heights,
         folds,
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
+        lit: None,
     })
 }
 
@@ -842,6 +877,7 @@ fn describe_plane(i: usize, region: &HashMap<Cell, usize>, patches: &[Patch], ce
         heights: if flat { Vec::new() } else { boundary_heights },
         folds: Vec::new(),
         cells: p.cells.iter().map(|c| ([c.0, c.1], 0)).collect(),
+        lit: None,
     })
 }
 
@@ -1106,6 +1142,7 @@ fn describe(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) ->
         heights: Vec::new(),
         folds: Vec::new(),
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
+        lit: None,
     })
 }
 
@@ -1648,6 +1685,29 @@ mod tests {
         if let Err(e) = folded_follows(x, &top, 110.0) {
             panic!("{e}: {x:#?}");
         }
+    }
+
+    #[test]
+    fn a_roof_whose_points_are_faint_is_what_glass_mirrors_and_left_out_the_others_with_their_brightness() {
+        // Two houses' gables, their tiles bright, and a flat face between them as faint as a mirror's picture in glass.
+        let k = 35_f64.to_radians().tan();
+        let gable = |x0: f64| move |_: f64, y: f64| 3000.0 + y.min(8000.0 - y) * k + 0.0 * x0;
+        let mut t = tops([0.0, 0.0, 10_000.0, 8000.0], gable(0.0));
+        t.extend(tops([30_000.0, 0.0, 40_000.0, 8000.0], gable(30_000.0)));
+        t.extend(tops([15_000.0, 0.0, 25_000.0, 6000.0], |_, _| 5000.0));
+        let t = with_ground(t, [0.0, 0.0, 40_000.0, 8000.0]);
+        let lit: HashMap<Cell, u8> =
+            t.iter().map(|(c, p)| (*c, if (15_000.0..25_000.0).contains(&p[0]) && p[2] > 4000.0 { 30 } else { 180 })).collect();
+        let mut r = from_tops(&t, 2.0, None);
+        assert_eq!(r.roofs.len(), 3, "{:#?}", r.roofs);
+        let dropped = faint(&mut r, &lit);
+        assert_eq!(r.roofs.len(), 2, "{:#?}", r.roofs);
+        assert!(r.roofs.iter().all(|x| x.kind == "gable" && x.lit.is_some_and(|l| (l - 180.0).abs() < 1.0)), "{:#?}", r.roofs);
+        assert_eq!(dropped.len(), 1, "{dropped:#?}");
+        assert!(dropped[0].lit.is_some_and(|l| l < 40.0) && dropped[0].reasons.iter().any(|w| w.contains("faint")), "{dropped:#?}");
+        // A scan without intensities leaves every roof.
+        let mut r = from_tops(&t, 2.0, None);
+        assert!(faint(&mut r, &HashMap::new()).is_empty() && r.roofs.len() == 3);
     }
 
     #[test]
