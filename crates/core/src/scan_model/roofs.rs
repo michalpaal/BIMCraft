@@ -254,7 +254,7 @@ fn faint(found: &mut Roofs, lit: &HashMap<Cell, u8>) -> Vec<RoofFound> {
 }
 
 /// The roofs in the scan's top, `tops` the highest point of each cell.
-fn from_tops(tops: &HashMap<Cell, [f64; 3]>, min_area: f64, progress: Option<&Progress>) -> Roofs {
+pub(crate) fn from_tops(tops: &HashMap<Cell, [f64; 3]>, min_area: f64, progress: Option<&Progress>) -> Roofs {
     let mut heights: Vec<f64> = tops.values().map(|p| p[2]).collect();
     heights.sort_by(f64::total_cmp);
     // The ground: the lowest of the tops, past the lowest few (a pit, a stray point under it).

@@ -211,6 +211,26 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     outlines. Still to judge in review: flat pieces that are terraces and canopies, and a few faces that fold slightly
     where a corner took the height of a neighbouring plane.
 - **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
+- <a id="terrain"></a>**`scan_terrain {cloud, spacing?, apply?}`.** Finds the ground over the whole scan, as survey points
+  a toposolid takes (`scan_model/terrain.rs`).
+  - Each 500 mm cell's lowest point (`GROUND_CELL`), read in the same pass as each 100 mm cell's top.
+  - **Under roofs.** The roofs `scan_roofs` would find are found from those tops; a cell under one whose lowest point is
+    within a metre of the roof's top (nothing seen under it) is left out, however wide the roof: the slope alone would take
+    the middle of a wide flat roof for ground. A floor seen under a roof (a scan inside) stays.
+  - **Over the ground.** The rest's lowest ground: each cell's height less 0.3 times the distance from it (`SLOPE`), the
+    lowest over every cell, swept over the grid twice as a chamfer distance is, so with no reach to tune. A cell more than
+    300 mm over that (`STEP`: a car, a tree's crown, a wall's top) is left out; ground rising steeper than 0.3 loses its
+    upper cells.
+  - **Survey points.** The ground thinned to cells 1 m wide (`POINT_CELL`), wider by a quarter until there are at most 1500
+    (`MOST_POINTS`, under the 2000 a toposolid's shape holds), each the point at its cell's median height; round them the
+    convex hull of their cells, so where the ground bends in (between two wings) the toposolid runs flat across.
+  - **Building it.** `apply`, or `scan_accept {terrain}` with the review's `terrain` ({boundary, points, level}), makes a
+    toposolid of the project's default type on the level nearest the ground's lowest, its flat top at the lowest point and
+    its top shaped by the points, given the status existing as the others are. Its sides drop from the lowest point, so a
+    pit (a cellar's steps) deepens them.
+  - **On the test projects.** The first: 5,700 cells, 4,600 ground, 110 under roofs, 1,280 points over 1,540 m², the street
+    rising past the block. The second: 7,300 cells, 3,000 ground, 230 under roofs and 4,100 over the ground (cars, the hall's
+    parked vans, trees), 920 points over 1,920 m², in about two seconds.
 - **`scan_openings {cloud, walls?, apply?}`.**
   - Rasters each wall's face from the points near it and finds gaps.
   - A gap that reaches the floor becomes a door; one with a sill becomes a window.
@@ -285,10 +305,10 @@ agent can drive the same flow.
 
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
-- **The scan** placed in the project, picked at the top, and three steps: **1 Storeys**, **2 Walls** (on a level picked) and
-  **3 Roofs** (over the whole scan).
-- **Find Storeys**, **Find Walls** and **Find Roofs** read the scan on a thread of their own (`Session::propose_ahead`, which runs
-  `scan_levels`, `scan_walls` or `scan_roofs` on a session of its own and never applies), with the stage, a bar and Cancel.
+- **The scan** placed in the project, picked at the top, and four steps: **1 Storeys**, **2 Walls** (on a level picked),
+  **3 Roofs** and **4 Terrain** (both over the whole scan).
+- **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
+  which runs `scan_levels`, `scan_walls`, `scan_roofs` or `scan_terrain` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
   thickness, faces and confidence, and its reasons under it. The Walls step lists the columns `scan_walls` found among the
   walls, each row saying Column with its size (or Ø across), kept and built as the walls are. The Roofs step lists each roof's
@@ -302,6 +322,9 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
 - **Roofs** are drawn on every plan and in the 3D view as their outlines (in 3D at their corners' heights, a roof by its
   slopes at its eaves) and their folds, coloured the same way; a click inside one (the smallest holding it) picks its row, and
   picking a row centres the plan on it, or turns the 3D view about it at its eaves.
+- **The ground** is one row: its survey points, area and lowest and highest, and the cells left out under roofs and over the
+  ground; every plan draws its outline and its points as dots, the 3D view its points where they are and its outline at the
+  lowest. **Create Terrain** builds the toposolid with `scan_accept {terrain}`.
 - **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
   Shift+A keeps every open one at least 0.8 sure, and Accept All every open one, those dropped staying dropped. The same
   are buttons. The window is as tall as its list, which scrolls past half the screen. A click on a proposal in the plan

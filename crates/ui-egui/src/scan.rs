@@ -27,6 +27,7 @@ pub(crate) enum Step {
     Storeys,
     Walls,
     Roofs,
+    Terrain,
 }
 
 /// What the user said of a proposal.
@@ -103,6 +104,24 @@ impl RoofRow {
     }
 }
 
+/// The ground `scan_terrain` found: one row, the toposolid it would build.
+#[derive(Clone, Debug)]
+pub(crate) struct TerrainRow {
+    /// Its survey points and the outline round them.
+    pub(crate) points: Vec<[f64; 3]>,
+    pub(crate) boundary: Vec<[f64; 2]>,
+    pub(crate) area: f64,
+    /// The ground's lowest and highest.
+    pub(crate) low: f64,
+    pub(crate) high: f64,
+    /// The cells left out: under roofs nothing is seen under, and standing over the ground.
+    pub(crate) under_roofs: u64,
+    pub(crate) above: u64,
+    pub(crate) choice: Choice,
+    /// The terrain as `scan_terrain` replied it, which `scan_accept` builds.
+    pub(crate) proposal: Value,
+}
+
 /// What makes a proposed column, as `scan_accept` takes it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnShape {
@@ -129,6 +148,7 @@ pub(crate) struct ScanToModel {
     pub(crate) walls_level: Option<Id>,
     pub(crate) walls: Vec<WallRow>,
     pub(crate) roofs: Vec<RoofRow>,
+    pub(crate) terrain: Vec<TerrainRow>,
     /// How tall the walls are built: the storey's ceiling less its floor, as `scan_walls` said.
     pub(crate) height: f64,
     /// The row the keys act on.
@@ -155,6 +175,7 @@ impl ScanToModel {
             walls_level: None,
             walls: Vec::new(),
             roofs: Vec::new(),
+            terrain: Vec::new(),
             height: 2700.0,
             current: None,
             reveal: false,
@@ -177,6 +198,7 @@ impl ScanToModel {
             Step::Storeys => self.storeys.iter().map(|s| s.choice).collect(),
             Step::Walls => self.walls.iter().map(|w| w.choice).collect(),
             Step::Roofs => self.roofs.iter().map(|r| r.choice).collect(),
+            Step::Terrain => self.terrain.iter().map(|r| r.choice).collect(),
         }
     }
 
@@ -185,6 +207,7 @@ impl ScanToModel {
             Step::Storeys => self.storeys.get_mut(i).map(|s| &mut s.choice),
             Step::Walls => self.walls.get_mut(i).map(|w| &mut w.choice),
             Step::Roofs => self.roofs.get_mut(i).map(|r| &mut r.choice),
+            Step::Terrain => self.terrain.get_mut(i).map(|r| &mut r.choice),
         };
         if let Some(choice) = row.filter(|c| **c != Choice::Made) {
             *choice = c;
@@ -226,6 +249,7 @@ impl ScanToModel {
             Step::Storeys => self.storeys.iter().enumerate().filter(|(_, s)| s.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Walls => self.walls.iter().enumerate().filter(|(_, w)| w.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Roofs => self.roofs.iter().enumerate().filter(|(_, r)| r.confidence >= SURE).map(|(i, _)| i).collect(),
+            Step::Terrain => (0..self.terrain.len()).collect(),
         };
         let choices = self.choices();
         for i in sure {
@@ -366,6 +390,45 @@ pub(crate) fn roof_rows(r: &Value) -> Vec<RoofRow> {
     rows
 }
 
+/// `scan_terrain`'s reply as its one row.
+pub(crate) fn terrain_rows(r: &Value) -> Vec<TerrainRow> {
+    let t = &r["terrain"];
+    let nums = |v: &Value| -> Option<Vec<f64>> { v.as_array()?.iter().map(Value::as_f64).collect() };
+    let points: Vec<[f64; 3]> = t["points"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| match nums(q).as_deref() {
+            Some(&[x, y, z]) => Some([x, y, z]),
+            _ => None,
+        })
+        .collect();
+    let boundary: Vec<[f64; 2]> = t["boundary"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| match nums(q).as_deref() {
+            Some(&[x, y]) => Some([x, y]),
+            _ => None,
+        })
+        .collect();
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let ground = nums(&r["ground"]).unwrap_or_default();
+    vec![TerrainRow {
+        points,
+        boundary,
+        area: f(r, "area_m2"),
+        low: ground.first().copied().unwrap_or(0.0),
+        high: ground.get(1).copied().unwrap_or(0.0),
+        under_roofs: r["under_roofs"].as_u64().unwrap_or(0),
+        above: r["above"].as_u64().unwrap_or(0),
+        choice: Choice::Open,
+        proposal: t.clone(),
+    }]
+}
+
 /// A proposal's colour on the plan: kept green, dropped grey, open by how sure it is.
 pub(crate) fn ink(choice: Choice, confidence: f64) -> Color32 {
     match choice {
@@ -422,6 +485,7 @@ impl BimApp {
                 }
             },
             Step::Roofs => ("scan_roofs", json!({"cloud": cloud})),
+            Step::Terrain => ("scan_terrain", json!({"cloud": cloud})),
         };
         let progress = Arc::new(Progress::new());
         let (send, answer) = channel();
@@ -474,6 +538,13 @@ impl BimApp {
                     let n = d.roofs.len();
                     d.message = Some((tf("{} roofs found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
                 }
+                Step::Terrain => {
+                    d.terrain = terrain_rows(&r);
+                    d.current = (!d.terrain.is_empty()).then_some(0);
+                    let n = d.terrain.first().map_or(0, |t| t.points.len());
+                    d.message =
+                        Some((tf("{} ground points found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                }
             },
             Err(e) => {
                 let e = if e.ends_with(CANCELLED) { t("Cancelled.").to_string() } else { e };
@@ -505,6 +576,10 @@ impl BimApp {
                 let roofs: Vec<&Value> = d.roofs.iter().filter(|r| r.choice == Choice::Accept).map(|r| &r.proposal).collect();
                 json!({"roofs": roofs, "attach": d.attach_walls})
             }
+            Step::Terrain => match d.terrain.iter().find(|r| r.choice == Choice::Accept) {
+                Some(r) => json!({"terrain": r.proposal}),
+                None => return,
+            },
         };
         match self.exec("scan_accept", &params) {
             Ok(r) => {
@@ -521,6 +596,7 @@ impl BimApp {
                     }
                     Step::Walls => d.walls.iter_mut().filter(|w| w.choice == Choice::Accept).for_each(|w| w.choice = Choice::Made),
                     Step::Roofs => d.roofs.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
+                    Step::Terrain => d.terrain.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
                 }
                 let mut text = tf("{} made, one undo step.", &[&made.to_string()]);
                 if let Some(deleted) = r["deleted"].as_array().filter(|d| !d.is_empty()) {
@@ -602,9 +678,12 @@ impl BimApp {
                     });
                 });
                 ui.horizontal(|ui| {
-                    for (step, label) in
-                        [(Step::Storeys, msg!("1 Storeys")), (Step::Walls, msg!("2 Walls")), (Step::Roofs, msg!("3 Roofs"))]
-                    {
+                    for (step, label) in [
+                        (Step::Storeys, msg!("1 Storeys")),
+                        (Step::Walls, msg!("2 Walls")),
+                        (Step::Roofs, msg!("3 Roofs")),
+                        (Step::Terrain, msg!("4 Terrain")),
+                    ] {
                         if ui.selectable_label(d.step == step, t(label)).clicked() && d.step != step {
                             d.step = step;
                             d.current = None;
@@ -648,6 +727,7 @@ impl BimApp {
                             Step::Storeys => msg!("Find Storeys"),
                             Step::Walls => msg!("Find Walls"),
                             Step::Roofs => msg!("Find Roofs"),
+                            Step::Terrain => msg!("Find Terrain"),
                         };
                         if ui.add_enabled(d.cloud.is_some(), egui::Button::new(t(label))).clicked() {
                             find = Some(d.step);
@@ -703,14 +783,10 @@ impl BimApp {
                         Step::Walls if columns => msg!("Create {} Walls and Columns"),
                         Step::Walls => msg!("Create {} Walls"),
                         Step::Roofs => msg!("Create {} Roofs"),
+                        Step::Terrain => msg!("Create Terrain"),
                     };
-                    if ui
-                        .add_enabled(
-                            kept > 0 && d.job.is_none(),
-                            egui::Button::new(RichText::new(tf(words, &[&kept.to_string()])).strong()),
-                        )
-                        .clicked()
-                    {
+                    let words = if d.step == Step::Terrain { t(words).to_string() } else { tf(words, &[&kept.to_string()]) };
+                    if ui.add_enabled(kept > 0 && d.job.is_none(), egui::Button::new(RichText::new(words).strong())).clicked() {
                         create = true;
                     }
                     ui.separator();
@@ -817,6 +893,33 @@ impl BimApp {
                                 }
                             }
                         }
+                        Step::Terrain => {
+                            for (i, r) in d.terrain.iter().enumerate() {
+                                let text = format!(
+                                    "{} {}  ·  {} m²  ·  {} – {}",
+                                    r.points.len(),
+                                    t("ground points"),
+                                    r.area.round(),
+                                    m.units.with_unit(r.low),
+                                    m.units.with_unit(r.high),
+                                );
+                                let row = ui.horizontal(|ui| {
+                                    ui.label(RichText::new(t(choice_word(r.choice))).color(ink(r.choice, 1.0)).strong());
+                                    ui.selectable_label(d.current == Some(i), text)
+                                });
+                                if row.inner.clicked() {
+                                    d.current = Some(i);
+                                }
+                                ui.label(
+                                    RichText::new(tf(
+                                        "Left out: {} cells under roofs, {} standing over the ground (cars, trees, walls).",
+                                        &[&r.under_roofs.to_string(), &r.above.to_string()],
+                                    ))
+                                    .small()
+                                    .color(pal().muted),
+                                );
+                            }
+                        }
                     },
                 );
                 if let Some((text, error)) = &d.message {
@@ -871,6 +974,10 @@ impl BimApp {
         let Some(d) = d else { return };
         if d.step == Step::Roofs {
             paint_roofs(d, p, screen);
+            return;
+        }
+        if d.step == Step::Terrain {
+            paint_terrain(d, p, screen, true);
             return;
         }
         let Some(level) = d.walls_level.filter(|_| d.step == Step::Walls) else { return };
@@ -1025,6 +1132,10 @@ impl BimApp {
             paint_roofs(d, p, &|q: [f64; 3]| screen([q[0], q[1]]));
             return;
         }
+        if d.step == Step::Terrain {
+            paint_terrain(d, p, &|q: [f64; 3]| screen([q[0], q[1]]), false);
+            return;
+        }
         if d.step != Step::Walls || d.walls_level != Some(level) {
             return;
         }
@@ -1077,6 +1188,25 @@ fn paint_roofs(d: &ScanToModel, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui::
             let n = corners.len() as f32;
             let at = corners.iter().fold(egui::Pos2::ZERO, |a, q| a + q.to_vec2() / n);
             p.text(at, Align2::CENTER_CENTER, format!("#{}", r.key), FontId::proportional(13.0), pal().accent);
+        }
+    }
+}
+
+/// The ground proposed, through `screen`: its outline (in 3D at its lowest) and its survey points as dots, coloured as the
+/// other proposals are.
+fn paint_terrain(d: &ScanToModel, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui::Pos2, low: bool) {
+    for r in &d.terrain {
+        let colour = ink(r.choice, 1.0);
+        let z = if low { r.low } else { 0.0 };
+        let outline: Vec<egui::Pos2> = r.boundary.iter().map(|q| screen([q[0], q[1], z])).collect();
+        if outline.len() >= 3 && outline.iter().all(|q| q.is_finite()) {
+            p.add(egui::Shape::closed_line(outline, Stroke::new(2.0, colour)));
+        }
+        for q in &r.points {
+            let at = screen(*q);
+            if at.is_finite() {
+                p.circle_filled(at, 2.0, colour);
+            }
         }
     }
 }

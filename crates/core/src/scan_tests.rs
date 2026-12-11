@@ -949,6 +949,61 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
 }
 
 #[test]
+fn scan_terrain_finds_the_ground_round_a_building_and_builds_a_toposolid_on_it_also_from_a_review() {
+    // A yard rising 1 in 20 to the north round a 10 m square building with a flat roof 3 m up, nothing seen inside.
+    let rise = 0.05;
+    let yard = |y: f64| -500.0 + (y + 10_000.0) * rise;
+    // The yard in four strips round it, none under it.
+    let mut f: Vec<Face> = [
+        (-10_000.0, -10_000.0, 30_000.0, 10_000.0),
+        (-10_000.0, 10_000.0, 30_000.0, 10_000.0),
+        (-10_000.0, 0.0, 10_000.0, 10_000.0),
+        (10_000.0, 0.0, 10_000.0, 10_000.0),
+    ]
+    .into_iter()
+    .map(|(x, y, w, h)| face([x, y, yard(y)], [w, 0.0, 0.0], [0.0, h, h * rise]))
+    .collect();
+    // Its walls standing on the yard where it is highest under them (a real scan sees none of a wall under the ground).
+    for (x0, y0, x1, y1) in
+        [(0.0, 0.0, 10_000.0, 0.0), (10_000.0, 0.0, 10_000.0, 10_000.0), (0.0, 10_000.0, 10_000.0, 10_000.0), (0.0, 0.0, 0.0, 10_000.0)]
+    {
+        f.push(wall(x0, y0, x1, y1, yard(y0.max(y1)), 3500.0));
+    }
+    f.push(level(0.0, 0.0, 10_000.0, 10_000.0, 3500.0));
+    let mut s = Session::new();
+    let pts = points(&f, 40.0);
+    let path = xyz("terrain", "yard.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let mut accepted = Session::new();
+    accepted.model = s.model.clone();
+    let r = run(&mut s, "scan_terrain", json!({"cloud": id, "spacing": 50}));
+    assert!(r.get("made").is_none(), "{r}");
+    let terrain = r["terrain"].clone();
+    let survey = terrain["points"].as_array().unwrap();
+    assert!(survey.len() > 100, "{r}");
+    // Each point on the yard's slope, none on the roof.
+    for q in survey {
+        let (y, z) = (q[1].as_f64().unwrap(), q[2].as_f64().unwrap());
+        assert!((z - yard(y)).abs() < 150.0, "{q} {r}");
+    }
+    assert!(r["under_roofs"].as_u64().unwrap() > 0, "{r}");
+    // Applied, one toposolid whose top is the yard.
+    let a = run(&mut s, "scan_terrain", json!({"cloud": id, "spacing": 50, "apply": true}));
+    let made = a["made"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{a}");
+    let Some(crate::model::Element::Toposolid(t)) = s.model.elements.get(made[0].as_u64().unwrap()) else { panic!("no toposolid: {a}") };
+    assert_eq!(t.shape.points.len(), survey.len());
+    // From a review, without reading the scan again: the same.
+    let b = run(&mut accepted, "scan_accept", json!({"terrain": terrain}));
+    let Some(crate::model::Element::Toposolid(u)) = accepted.model.elements.get(b["made"][0].as_u64().unwrap()) else { panic!("{b}") };
+    assert_eq!((&u.boundary, u.offset, u.shape.points.len()), (&t.boundary, t.offset, t.shape.points.len()));
+    // Hostile: no points, or points with no boundary, are refused saying what's wrong.
+    let e = accepted.execute("scan_accept", &json!({"terrain": {"points": []}})).unwrap_err();
+    assert!(e.contains("`points`"), "{e}");
+}
+
+#[test]
 fn a_pitched_shed_is_built_sloping_on_its_eave_or_where_the_model_cant_slope_it_so_by_its_corners() {
     let mut s = Session::new();
     let level = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;

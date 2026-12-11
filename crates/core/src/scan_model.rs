@@ -9,6 +9,7 @@ use crate::model::{Model, PointCloud};
 use crate::progress::Progress;
 
 pub mod roofs;
+pub mod terrain;
 
 /// How far apart the points read are by default, mm: fine enough for a floor, coarse enough for a whole building.
 pub const SPACING: f64 = 50.0;

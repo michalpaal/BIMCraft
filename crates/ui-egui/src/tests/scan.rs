@@ -346,3 +346,42 @@ fn scan_to_model_proposes_the_roofs_shows_them_on_the_plan_and_builds_the_kept_o
     h.state_mut().run("undo", json!({}));
     assert_eq!(roofs(&h), before);
 }
+
+#[test]
+fn scan_to_model_finds_the_ground_draws_its_outline_on_the_plan_and_builds_it_as_a_toposolid() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": gabled(), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "4 Terrain");
+    press(&mut h, "Find Terrain");
+    wait(&mut h);
+    let toposolids =
+        |h: &Harness<BimApp>| h.state().session.model.elements.iter().filter(|(_, e)| matches!(e, Element::Toposolid(_))).count();
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.terrain.len(), 1, "{:?}", d.message);
+    let row = &d.terrain[0];
+    assert!(row.points.len() > 20 && row.boundary.len() >= 3, "{row:?}");
+    assert!(row.under_roofs > 0, "the house's roof is no ground: {row:?}");
+    assert_eq!(toposolids(&h), 0, "nothing built yet");
+    // On the plan: its outline, round the yard.
+    assert!(painted_lines(&h).len() >= row.boundary.len(), "the outline drawn");
+    if let Ok(folder) = std::env::var("BIMCRAFT_SCAN_DUMP") {
+        std::fs::create_dir_all(&folder).expect("the dump folder");
+        h.run();
+        h.render().expect("a frame").save(std::path::Path::new(&folder).join("terrain-plan.png")).expect("the picture");
+        h.state_mut().open_sheet(Sheet::View3D);
+        for _ in 0..20 {
+            h.run();
+        }
+        h.render().expect("a frame").save(std::path::Path::new(&folder).join("terrain-3d.png")).expect("the picture");
+        let plan = h.state().session.model.levels()[0].0;
+        h.state_mut().open_sheet(Sheet::Plan(plan));
+        h.run();
+    }
+    press(&mut h, "Accept (A)");
+    press(&mut h, "Create Terrain");
+    assert_eq!(toposolids(&h), 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+    assert_eq!(h.state().scan_to_model.as_ref().unwrap().terrain[0].choice, Choice::Made);
+}

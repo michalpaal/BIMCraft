@@ -469,7 +469,7 @@ pub static ALL: &[Command] = &[
         ui_msg!("Accept Scan Proposals"),
         &[],
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
-         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?} \
+         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?, terrain?} \
          builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -483,7 +483,7 @@ pub static ALL: &[Command] = &[
          `heights`, `folds`) is built as `scan_roofs` with `apply` builds it What it builds stood before the work: with two phases or more it is given the status existing (as the \
          renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
          attached to it, listed in `attached`, unless `attach` is false. A roof with `pitched` true (and `heights`) is built sloping by `slopes` and `gables` where the model can slope \
-         it so, else flat by its `heights`",
+         it so, else flat by its `heights`. `terrain` is the ground as scan_terrain replies it ({boundary, points, level}), built as it would build it",
         scan_accept,
     ),
     edit(
@@ -532,6 +532,21 @@ pub static ALL: &[Command] = &[
          renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
          attached to it, listed in `attached`, unless `attach` is false",
         scan_roofs,
+    ),
+    edit(
+        "scan_terrain",
+        ui_msg!("Scan Terrain"),
+        &[],
+        "{cloud, spacing?, apply?, existing?} finds the ground in a scan (`cloud`, the point cloud's id), read `spacing` mm \
+         apart (50; 20 to 200): each 500 mm cell's lowest point, left out where it is a roof nothing is seen under (the \
+         roofs scan_roofs would find) or stands more than 300 mm over the ground round it, the ground rising at most 0.3 \
+         (a car, a tree's crown, a wall's top); the rest thinned to at most 1500 survey points, one for each cell 1 m wide \
+         or wider at its ground's median. Replies with the cells read (`cells`), `kept`, those left out (`under_roofs`, \
+         `above`), the survey cells' width (`cell`), the ground's lowest and highest (`ground`) and `terrain` {boundary, \
+         points: [[x, y, z], …], level}: the toposolid scan_accept builds. With `apply`, builds it now (a toposolid of the \
+         project's default type on the level nearest the ground's lowest, its flat top there, its top shaped by the \
+         points), given the status existing as scan_accept does unless `existing` is false",
+        scan_terrain,
     ),
     edit_files(
         "import_mesh",
@@ -12450,6 +12465,83 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
 }
 
+/// The ground of a scan: `scan_terrain`.
+fn scan_terrain(s: &mut Session, p: &Value) -> R {
+    let c = "scan_terrain";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", crate::scan_model::SPACING, 20.0, 200.0)?;
+    let apply = flag_or(c, p, "apply", false)?;
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let t = crate::scan_model::terrain::terrain(&s.model, &pc, spacing, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    if t.points.len() < 3 || t.boundary.len() < 3 {
+        return Err(bad(c, format!("the scan shows too little ground for a toposolid: {} cells of {} kept", t.kept, t.cells)));
+    }
+    let lowest = t.points.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
+    let highest = t.points.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max);
+    let level =
+        s.model.levels().into_iter().min_by(|a, b| (a.1.elevation - lowest).abs().total_cmp(&(b.1.elevation - lowest).abs())).map(|l| l.0);
+    let mm = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let terrain = json!({
+        "boundary": t.boundary.iter().map(|q| [mm(q[0]), mm(q[1])]).collect::<Vec<_>>(),
+        "points": t.points.iter().map(|q| [mm(q[0]), mm(q[1]), mm(q[2])]).collect::<Vec<_>>(),
+        "level": level,
+    });
+    let area = geom::area(&t.boundary.iter().map(|q| P2(q[0], q[1])).collect::<Vec<_>>()).abs() / 1e6;
+    let mut out = json!({
+        "cells": t.cells, "kept": t.kept, "under_roofs": t.under_roofs, "above": t.above, "cell": mm(t.cell),
+        "ground": [mm(lowest), mm(highest)], "area_m2": mm(area), "terrain": terrain,
+    });
+    if apply {
+        let made = vec![scan_toposolid(s, c, &out["terrain"])?];
+        if flag_or(c, p, "existing", true)? {
+            scan_existing(s, &made)?;
+        }
+        out["made"] = json!(made);
+    }
+    Ok(out)
+}
+
+/// A toposolid of the ground a scan showed, from `terrain` as `scan_terrain` replies it ({boundary, points, level?}): on
+/// `level` (the project's lowest without one), its flat top at the lowest point, the points shaping it. Its id.
+fn scan_toposolid(s: &mut Session, c: &str, t: &Value) -> Result<u64, String> {
+    let survey =
+        t.get("points").and_then(Value::as_array).filter(|v| v.len() >= 3 && v.len() <= crate::model::MAX_SHAPE_POINTS).ok_or_else(
+            || {
+                bad(
+                    c,
+                    format!(
+                        "a terrain's `points` are 3 to {} [x, y, z] mm, got {}",
+                        crate::model::MAX_SHAPE_POINTS,
+                        t.get("points").unwrap_or(&Value::Null)
+                    ),
+                )
+            },
+        )?;
+    let lowest = survey
+        .iter()
+        .map(|q| q.get(2).and_then(Value::as_f64).filter(|z| z.is_finite() && z.abs() <= MAX_COORD))
+        .collect::<Option<Vec<f64>>>()
+        .ok_or_else(|| bad(c, "a terrain's `points` are [x, y, z] mm"))?
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    let level = match t.get("level") {
+        v if absent(v) => s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|l| l.0),
+        _ => Some(s.model.elements.id(level_param(c, &s.model, t, "level")?).ok_or_else(|| bad(c, "a terrain's `level` is no level"))?),
+    }
+    .ok_or_else(|| bad(c, "the project has no level to stand the terrain on"))?;
+    let offset = lowest - s.model.elevation(level);
+    let made = toposolid(
+        s,
+        &json!({"boundary": t.get("boundary").cloned().unwrap_or(Value::Null), "points": survey, "level": level, "offset": offset}),
+    )?;
+    made["id"].as_u64().ok_or_else(|| bad(c, "the toposolid was not made"))
+}
+
 /// How far a wall's top may stand from a roof's underside, at its nearest, and still be one that reaches it (mm).
 const ATTACH_REACH: f64 = 500.0;
 /// How far under a roof a wall's top must stand somewhere for attaching it to change anything (mm): eaves already meet it.
@@ -12657,6 +12749,9 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
         Some(v) => return Err(bad(c, format!("`roofs` is a list of roofs as scan_roofs gives them, at most 10000, got {v}"))),
         None => Vec::new(),
     };
+    if let Some(t) = p.get("terrain").filter(|v| !absent(Some(v))) {
+        made.push(scan_toposolid(s, c, t)?);
+    }
     let mut roof_ids = Vec::new();
     for r in &roofs {
         roof_ids.push(scan_roof(s, c, r)?);
