@@ -949,6 +949,40 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
 }
 
 #[test]
+fn a_pitched_shed_is_built_sloping_on_its_eave_or_where_the_model_cant_slope_it_so_by_its_corners() {
+    let mut s = Session::new();
+    let level = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+    let k = 20_f64.to_radians().tan();
+    // Falling to its south edge, the others gables; its corners' tops on the same plane.
+    let shed = |boundary: Vec<[f64; 2]>| {
+        let heights: Vec<f64> = boundary.iter().map(|q| 3000.0 + q[1] * k).collect();
+        let n = boundary.len();
+        let mut slopes = vec![0.0; n];
+        slopes[0] = 20.0;
+        json!({"level": level, "boundary": boundary, "offset": 2700, "slope": 20, "slopes": slopes,
+               "gables": (1..n).collect::<Vec<_>>(), "heights": heights, "pitched": true})
+    };
+    let built = |s: &Session, id: u64| match s.model.elements.get(id) {
+        Some(crate::model::Element::Roof(b)) => (b.slope, b.shape.points.len()),
+        _ => panic!("no roof {id}"),
+    };
+    let r = run(&mut s, "scan_accept", json!({"roofs": [shed(vec![[0.0, 0.0], [6000.0, 0.0], [6000.0, 4000.0], [0.0, 4000.0]])]}));
+    let (slope, points) = built(&s, r["made"][0].as_u64().unwrap());
+    assert!(slope > 0.0 && points == 0, "pitched: {slope} {points}");
+    // A notch in its eave the slope can't reach behind, past the notch's gables: flat by its corners, still one roof, and the
+    // command goes through.
+    let notched =
+        vec![[0.0, 0.0], [2000.0, 0.0], [2000.0, 1500.0], [4000.0, 1500.0], [4000.0, 0.0], [6000.0, 0.0], [6000.0, 4000.0], [0.0, 4000.0]];
+    let r = run(&mut s, "scan_accept", json!({"roofs": [shed(notched)]}));
+    let made = r["made"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{r}");
+    let id = made[0].as_u64().unwrap();
+    assert_eq!(built(&s, id), (0.0, 8), "{r}");
+    let Some(crate::model::Element::Roof(b)) = s.model.elements.get(id) else { panic!("no roof") };
+    assert!(s.model.roof_faces(b).is_ok(), "{r}");
+}
+
+#[test]
 fn the_walls_a_roof_found_stands_over_reach_up_to_it_its_gable_ends_rising_into_the_gable() {
     let mut s = Session::new();
     let level = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;

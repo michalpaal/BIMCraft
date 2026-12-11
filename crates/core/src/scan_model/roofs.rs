@@ -83,6 +83,9 @@ const EAVE: f64 = 0.35;
 const UNEVEN: f64 = 300.0;
 /// A roof's top strays this far from the roof its outline and slopes make (root mean square, mm) before it's said.
 const MISFIT: f64 = 150.0;
+/// How far a shed's corners may stand from the plane it was found in, built as a footprint roof sloping on its eave alone, for
+/// it to be built so (its pitch then edited edge by edge) rather than as a flat roof with its corners raised (mm).
+const PITCHED: f64 = 30.0;
 /// The most cells read.
 const MOST_CELLS: usize = 20_000_000;
 
@@ -120,6 +123,9 @@ pub struct RoofFound {
     pub cells: Vec<([i64; 2], usize)>,
     /// How bright its points are, in the middle (0 to 255 over the scan's range), if the scan has intensities.
     pub lit: Option<f64>,
+    /// Whether a footprint roof sloping on its eave alone (`slopes`, `gables`) is its plane at every corner, within
+    /// [`PITCHED`]: built so first, its pitch then edited edge by edge, and by its `heights` where the model can't slope it so.
+    pub pitched: bool,
 }
 
 /// The roofs of a scan, and what was read: the ground's height (the model's) and the cells of the scan's top.
@@ -768,6 +774,7 @@ fn describe_folded(members: &[usize], region: &HashMap<Cell, usize>, patches: &[
         folds,
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
         lit: None,
+        pitched: false,
     })
 }
 
@@ -850,8 +857,19 @@ fn describe_plane(i: usize, region: &HashMap<Cell, usize>, patches: &[Patch], ce
     if 2.0 * signed_area(&boundary) / perimeter.max(1.0) < SLIVER {
         return None;
     }
-    // Built by its corners' heights, it is its plane wherever its outline runs.
+    // Built by its corners' heights, it is its plane wherever its outline runs; a footprint roof sloping on its eave alone, rising
+    // from it, where that is its plane at every corner.
     let boundary_heights: Vec<f64> = boundary.iter().map(|q| p.z(*q)).collect();
+    let pitched = eave_edge.is_some_and(|(e, slope)| {
+        let (a, b) = (boundary[e], boundary[(e + 1) % n]);
+        let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let rise = slope.to_radians().tan();
+        l > 0.0
+            && boundary.iter().zip(&boundary_heights).all(|(q, z)| {
+                let off = ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])).abs() / l;
+                (eave + off * rise - z).abs() <= PITCHED
+            })
+    });
     let fit = if flat { misfit(&boundary, &slopes, eave, &tops) } else { p.plane.rms };
     let mut reasons = Vec::new();
     let mut confidence = 1.0;
@@ -878,6 +896,7 @@ fn describe_plane(i: usize, region: &HashMap<Cell, usize>, patches: &[Patch], ce
         folds: Vec::new(),
         cells: p.cells.iter().map(|c| ([c.0, c.1], 0)).collect(),
         lit: None,
+        pitched,
     })
 }
 
@@ -1143,6 +1162,7 @@ fn describe(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) ->
         folds: Vec::new(),
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
         lit: None,
+        pitched: false,
     })
 }
 
@@ -1824,6 +1844,36 @@ mod tests {
         let south = (0..4).find(|&e| roof.slopes[e] > 0.0).map(|e| (roof.boundary[e], roof.boundary[(e + 1) % 4]));
         assert!(south.is_some_and(|(a, b)| a[1].abs() < 150.0 && b[1].abs() < 150.0), "the eave is the south edge: {roof:#?}");
         assert!((roof.slopes.iter().fold(0.0, |a: f64, b| a.max(*b)) - (1.0_f64 / 3.0).atan().to_degrees()).abs() < 1.5);
+    }
+
+    #[test]
+    fn a_shed_falling_square_to_its_eave_is_a_pitched_roof_and_one_falling_askew_its_corners_at_their_heights() {
+        // Square to its south edge: a footprint roof sloping there, whose pitch can be edited, and no corners raised.
+        let rect = [0.0, 0.0, 8000.0, 6000.0];
+        let shed = with_ground(tops(rect, |_, y| 3000.0 + y / 3.0), rect);
+        let r = from_tops(&shed, 2.0, None);
+        let roof = &r.roofs[0];
+        assert_eq!(roof.kind, "shed", "{roof:#?}");
+        assert!(roof.pitched && roof.heights.len() == roof.boundary.len(), "pitched, its corners kept for where it can't be: {roof:#?}");
+        // Whichever way it falls, pitched only where that puts each corner on its plane; else its corners at their heights.
+        for lean in [0.0, 0.2, 0.4, 0.8] {
+            let z = |x: f64, y: f64| 3000.0 + (y + x * lean) / 3.0;
+            let r = from_tops(&with_ground(tops(rect, z), rect), 2.0, None);
+            let roof = &r.roofs[0];
+            assert_eq!(roof.kind, "shed", "{roof:#?}");
+            assert_eq!(roof.heights.len(), roof.boundary.len(), "{roof:#?}");
+            if !roof.pitched {
+                continue;
+            }
+            let n = roof.boundary.len();
+            let e = (0..n).find(|&e| roof.slopes[e] > 0.0).unwrap();
+            let (a, b) = (roof.boundary[e], roof.boundary[(e + 1) % n]);
+            let rise = roof.slopes[e].to_radians().tan();
+            for q in &roof.boundary {
+                let off = ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])).abs() / (b[0] - a[0]).hypot(b[1] - a[1]);
+                assert!((roof.eave + off * rise - z(q[0], q[1])).abs() <= 60.0, "lean {lean}, corner {q:?}: {roof:#?}");
+            }
+        }
     }
 
     #[test]

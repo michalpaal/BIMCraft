@@ -197,6 +197,11 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     `folds` (`edit_shape`): the `roof` command's slopes can't make such a roof, nor reach every part of an outline a plane
     covers. Where a shape is refused (folds crossing), its corners alone are raised, else it stays flat, so one roof never
     stops the others being built.
+  - **Pitched sheds.** A plane on its own whose eave edge it falls square to, its corners within 30 mm of the footprint roof
+    sloping on that edge alone (`PITCHED`), is marked `pitched`: built so, its pitch then edited edge by edge as any roof
+    by footprint, with its `heights` kept for where the model can't slope it so (a notch in its eave the slope doesn't
+    reach behind), when it is built flat by them instead. On the second test project 10 of its 13 sheds are pitched, 9
+    built so.
   - **On the first test project** (one scan of a block of two flat-roofed buildings, 1.4 billion points), it reads 137,000
     cells in under three minutes and finds 4 roofs: the two buildings' flat roofs (338 and 154 m², the larger falling to its
     drains), a lower one and a shed, all sure. Their outlines still follow the parapets' notches.

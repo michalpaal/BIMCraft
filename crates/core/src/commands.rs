@@ -482,7 +482,8 @@ pub static ALL: &[Command] = &[
          `Scan Ø<width>`). Replies `made`, all in one step. Each of `roofs` (each as `scan_roofs` replies it: `level`, `boundary`, `offset`, `slope`, `slopes`, `gables`, \
          `heights`, `folds`) is built as `scan_roofs` with `apply` builds it What it builds stood before the work: with two phases or more it is given the status existing (as the \
          renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
-         attached to it, listed in `attached`, unless `attach` is false",
+         attached to it, listed in `attached`, unless `attach` is false. A roof with `pitched` true (and `heights`) is built sloping by `slopes` and `gables` where the model can slope \
+         it so, else flat by its `heights`",
         scan_accept,
     ),
     edit(
@@ -12218,7 +12219,7 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
             let rise = thickness / slope.to_radians().cos().max(0.2);
             // A plane built by its corners' heights: a flat roof, its top at the lowest, its corners raised.
             let lowest = r.heights.iter().copied().fold(f64::INFINITY, f64::min);
-            let offset = if lowest.is_finite() {
+            let offset = if lowest.is_finite() && !r.pitched {
                 level.map_or(0.0, |l| lowest - l.1 - thickness)
             } else {
                 level.map_or(0.0, |l| r.eave - l.1 - rise)
@@ -12253,6 +12254,7 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 "reasons": r.reasons,
                 "group": r.group.map(|g| g + 1),
                 "heights": r.heights,
+                "pitched": r.pitched,
                 "folds": r.folds,
                 "group_kind": r.group_kind,
                 "lit": r.lit.map(round),
@@ -12342,8 +12344,16 @@ fn scan_roof(s: &mut Session, c: &str, r: &Value) -> Result<u64, String> {
         .ok_or_else(|| bad(c, "a roof's `folds` are [[x, y, z], [x, y, z]] lines, mm"))?;
     let offset = r.get("offset").and_then(number).unwrap_or(0.0);
     let slope = r.get("slope").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
-    let mut q = json!({"level": level, "boundary": boundary, "offset": offset, "overhang": 0.0, "slope": if heights.is_empty() { slope } else { 0.0 }});
-    if heights.is_empty() && slope > 0.0 {
+    let pitched = match r.get("pitched") {
+        v if absent(v) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(v) => return Err(bad(c, format!("a roof's `pitched` is true or false, got {v}"))),
+        None => false,
+    };
+    let sloping = slope > 0.0 && (heights.is_empty() || pitched);
+    let mut q =
+        json!({"level": level, "boundary": boundary, "offset": offset, "overhang": 0.0, "slope": if sloping { slope } else { 0.0 }});
+    if sloping {
         for k in ["slopes", "gables"] {
             if let Some(v) = r.get(k).filter(|v| !absent(Some(v))) {
                 q[k] = v.clone();
@@ -12355,6 +12365,26 @@ fn scan_roof(s: &mut Session, c: &str, r: &Value) -> Result<u64, String> {
     if heights.is_empty() {
         return Ok(made);
     }
+    // Pitched where the model can slope it so; else gone, and built flat by its corners' heights, its top at the lowest.
+    let made = if sloping {
+        if s.model.elements.get(made).is_some_and(|e| matches!(e, Element::Roof(b) if s.model.roof_faces(b).is_ok())) {
+            return Ok(made);
+        }
+        delete(s, &json!({"ids": [made]}))?;
+        let thickness = s.model.default_type("roof").and_then(|n| s.model.types.roof.get(n)).map_or(0.0, |t| t.thickness);
+        let elevation = s.model.elevation(level);
+        let lowest = heights.iter().copied().fold(f64::INFINITY, f64::min);
+        q["offset"] = json!(lowest - elevation - thickness);
+        q["slope"] = json!(0.0);
+        for k in ["slopes", "gables"] {
+            if let Some(o) = q.as_object_mut() {
+                o.remove(k);
+            }
+        }
+        roof(s, &q)?["id"].as_u64().ok_or_else(|| bad(c, "the roof was not made"))?
+    } else {
+        made
+    };
     // Its corners raised to their heights, and its folds' ends, which it folds along.
     let lowest = heights.iter().copied().fold(f64::INFINITY, f64::min);
     let mut points: Vec<Value> = boundary.iter().zip(&heights).map(|(at, z)| json!({"at": at, "z": z - lowest})).collect();
