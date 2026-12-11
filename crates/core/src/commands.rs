@@ -469,7 +469,7 @@ pub static ALL: &[Command] = &[
         ui_msg!("Accept Scan Proposals"),
         &[],
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
-         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?} \
+         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?} \
          builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -481,7 +481,8 @@ pub static ALL: &[Command] = &[
          column type as wide (rounded to 5 mm: one of the project's within 3 mm, or a new `Scan <width> x <depth>` or \
          `Scan Ø<width>`). Replies `made`, all in one step. Each of `roofs` (each as `scan_roofs` replies it: `level`, `boundary`, `offset`, `slope`, `slopes`, `gables`, \
          `heights`, `folds`) is built as `scan_roofs` with `apply` builds it What it builds stood before the work: with two phases or more it is given the status existing (as the \
-         renovation palette gives it), whatever phase is drawn, unless `existing` is false",
+         renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
+         attached to it, listed in `attached`, unless `attach` is false",
         scan_accept,
     ),
     edit(
@@ -509,7 +510,7 @@ pub static ALL: &[Command] = &[
         "scan_roofs",
         ui_msg!("Scan Roofs"),
         &[],
-        "{cloud, spacing?, min_area?, apply?, existing?} finds the roofs in a scan (`cloud`, the point cloud's id): its top seen from \
+        "{cloud, spacing?, min_area?, apply?, existing?, attach?} finds the roofs in a scan (`cloud`, the point cloud's id): its top seen from \
          above in cells of 100 mm, read `spacing` mm apart (50; 20 to 200), where it stands 2.2 m over the ground and faces up, \
          split into planes of `min_area` m² at least (2; 0.5 to 1000), the planes meeting without a step joined into roofs. \
          Replies `roofs`, each with its `key`, `kind` (flat, shed, gable, hip or complex), its eaves' outline `boundary` \
@@ -527,7 +528,8 @@ pub static ALL: &[Command] = &[
          and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
          a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
          scan's is, listed in `made`, all in one step What it builds stood before the work: with two phases or more it is given the status existing (as the \
-         renovation palette gives it), whatever phase is drawn, unless `existing` is false",
+         renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
+         attached to it, listed in `attached`, unless `attach` is false",
         scan_roofs,
     ),
     edit_files(
@@ -12285,6 +12287,9 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
         if flag_or(c, p, "existing", true)? {
             scan_existing(s, &made)?;
         }
+        if flag_or(c, p, "attach", true)? {
+            out["attached"] = json!(scan_attach(s, &made));
+        }
         out["made"] = json!(made);
     }
     Ok(out)
@@ -12413,6 +12418,57 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     };
     let r = column(s, &json!({"at": at, "type": name, "angle": angle, "level": level, "height": height}))?;
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
+}
+
+/// How far a wall's top may stand from a roof's underside, at its nearest, and still be one that reaches it (mm).
+const ATTACH_REACH: f64 = 500.0;
+/// How far under a roof a wall's top must stand somewhere for attaching it to change anything (mm): eaves already meet it.
+const ATTACH_GAP: f64 = 50.0;
+
+/// The walls standing under `roofs` that reach up to one, attached to it (the nearest, when several do), as Revit's Attach
+/// Top: the roof is over its axis but for a tenth at either end (where an outer wall meets the eaves), its top is within
+/// [`ATTACH_REACH`] of the underside where they are nearest, and somewhere under it by more than [`ATTACH_GAP`] (a gable's
+/// end, a wall poking up through it). A wall already attached, curved, with an edited profile or in a curtain wall's cell is
+/// left, as the model would refuse it attached. Replies with the walls attached.
+fn scan_attach(s: &mut Session, roofs: &[u64]) -> Vec<u64> {
+    let m = &s.model;
+    let roofs: Vec<u64> = roofs.iter().copied().filter(|id| matches!(m.elements.get(*id), Some(Element::Roof(_)))).collect();
+    let mut found: Vec<(u64, u64)> = Vec::new();
+    for (id, e) in m.elements.iter() {
+        let Element::Wall(w) = e else { continue };
+        if w.attach_top.is_some() || w.arc != 0.0 || !w.profile.is_empty() || w.panel_of.is_some() {
+            continue;
+        }
+        let top = m.top_z(w);
+        let samples: Vec<P2> = (0..=10).map(|k| w.start + (w.end - w.start) * (f64::from(k) / 10.0)).collect();
+        let mut best: Option<(f64, u64)> = None;
+        for roof in &roofs {
+            let gaps: Vec<Option<f64>> = samples.iter().map(|q| crate::walls::underside(m, *roof, *q).map(|z| z - top)).collect();
+            // Over all but its ends, and measured wherever it is over.
+            if gaps[1..10].iter().any(Option::is_none) {
+                continue;
+            }
+            let gaps: Vec<f64> = gaps.into_iter().flatten().collect();
+            if !gaps.iter().all(|x| x.is_finite()) {
+                continue;
+            }
+            let lo = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if lo.abs() <= ATTACH_REACH && hi > ATTACH_GAP && best.is_none_or(|b| lo.abs() < b.0) {
+                best = Some((lo.abs(), *roof));
+            }
+        }
+        if let Some((_, roof)) = best {
+            found.push((*id, roof));
+        }
+    }
+    for (wall, roof) in &found {
+        let guid = s.model.guid(*roof);
+        if let Some(Element::Wall(w)) = s.model_mut().elements.get_mut(*wall) {
+            w.attach_top = Some(guid);
+        }
+    }
+    found.into_iter().map(|f| f.0).collect()
 }
 
 /// What a scan showed stood before the work: `made`'s elements that have a phase (not the levels) given the status existing,
@@ -12571,9 +12627,11 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
         Some(v) => return Err(bad(c, format!("`roofs` is a list of roofs as scan_roofs gives them, at most 10000, got {v}"))),
         None => Vec::new(),
     };
+    let mut roof_ids = Vec::new();
     for r in &roofs {
-        made.push(scan_roof(s, c, r)?);
+        roof_ids.push(scan_roof(s, c, r)?);
     }
+    made.extend(&roof_ids);
     let columns = match p.get("columns") {
         v if absent(v) => Vec::new(),
         Some(Value::Array(v)) if v.len() <= 10_000 => v.clone(),
@@ -12618,6 +12676,9 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
         scan_existing(s, &made)?;
     }
     let mut out = json!({"made": made});
+    if !roof_ids.is_empty() && flag_or(c, p, "attach", true)? {
+        out["attached"] = json!(scan_attach(s, &roof_ids));
+    }
     if replace {
         out["deleted"] = json!(deleted);
         out["kept"] = json!(kept);

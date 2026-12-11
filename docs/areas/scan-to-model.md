@@ -136,6 +136,13 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   two phases or more each wall, column and roof is given the status existing, as the renovation palette gives it (made in
   the phase before the last), whatever phase is drawn, so new construction is drawn over the survey and a comparative view
   tells them apart. `existing: false` builds them in the phase drawn.
+- **Walls attached.** A roof `scan_accept` or `scan_roofs {apply}` builds takes the tops of the walls under it that reach up
+  to it, as Attach Top does: the roof over a wall's axis but for a tenth at either end (where an outer wall meets the eaves),
+  the wall's top within 500 mm of the underside where
+  they are nearest, and more than 50 mm under it somewhere (`ATTACH_REACH`, `ATTACH_GAP`). So a gable's end and a wall
+  across from eave to eave rise into the roof, the eaves (already meeting it) and a partition well under the slope are left,
+  and a wall poking up through it is cut back to it. The reply lists them in `attached`; `attach: false` leaves them, and the
+  desktop's Roofs step has the box. A wall already attached, curved, with an edited profile or in a curtain wall's cell is left.
 - <a id="roofs"></a>**`scan_roofs {cloud, spacing?, min_area?, apply?}`.** Finds the roofs over the whole scan.
   **How `scan_roofs` decides** (`scan_model/roofs.rs`):
   - **The top seen from above.** The highest point in each 100 mm cell of plan. The ground is the 2nd percentile of the

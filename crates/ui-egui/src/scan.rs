@@ -139,6 +139,8 @@ pub(crate) struct ScanToModel {
     pub(crate) message: Option<(String, bool)>,
     /// Create Levels deletes the project's other levels, but for those something stands on.
     pub(crate) replace_levels: bool,
+    /// Create Roofs attaches the tops of the walls that reach up to them (on by default).
+    pub(crate) attach_walls: bool,
 }
 
 impl ScanToModel {
@@ -159,6 +161,7 @@ impl ScanToModel {
             job: None,
             message: None,
             replace_levels: false,
+            attach_walls: true,
         }
     }
 
@@ -500,7 +503,7 @@ impl BimApp {
             }
             Step::Roofs => {
                 let roofs: Vec<&Value> = d.roofs.iter().filter(|r| r.choice == Choice::Accept).map(|r| &r.proposal).collect();
-                json!({"roofs": roofs})
+                json!({"roofs": roofs, "attach": d.attach_walls})
             }
         };
         match self.exec("scan_accept", &params) {
@@ -528,6 +531,10 @@ impl BimApp {
                     let (name, why) = (k["name"].as_str().unwrap_or_default(), k["why"].as_str().unwrap_or_default());
                     text.push(' ');
                     text.push_str(&tf("{} kept: {}.", &[name, why]));
+                }
+                if let Some(attached) = r["attached"].as_array().filter(|a| !a.is_empty()) {
+                    text.push(' ');
+                    text.push_str(&tf("{} walls attached to them.", &[&attached.len().to_string()]));
                 }
                 d.message = Some((text, false));
             }
@@ -685,6 +692,10 @@ impl BimApp {
                     if d.step == Step::Storeys {
                         ui.checkbox(&mut d.replace_levels, t("Delete the other levels (those nothing stands on)"))
                             .on_hover_text(t("Kept levels are numbered from the lowest up either way; a level you named keeps its name."));
+                    }
+                    if d.step == Step::Roofs {
+                        ui.checkbox(&mut d.attach_walls, t("Attach the walls under them"))
+                            .on_hover_text(t("A wall whose top reaches a roof (a gable's end) follows its underside, as Attach Top does."));
                     }
                     let columns = d.walls.iter().any(|w| w.column.is_some() && w.choice == Choice::Accept);
                     let words = match d.step {

@@ -949,6 +949,40 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
 }
 
 #[test]
+fn the_walls_a_roof_found_stands_over_reach_up_to_it_its_gable_ends_rising_into_the_gable() {
+    let mut s = Session::new();
+    let level = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+    let ring = [[0.0, 0.0], [10_000.0, 0.0], [10_000.0, 8000.0], [0.0, 8000.0]];
+    let walls: Vec<Value> = (0..4).map(|i| json!({"from": ring[i], "to": ring[(i + 1) % 4], "thickness": 300})).collect();
+    // A partition along the ridge, well under the slope; and one across, from eave to eave, which meets it at both ends.
+    let mut all = walls.clone();
+    all.push(json!({"from": [300, 2000], "to": [9700, 2000], "thickness": 100}));
+    all.push(json!({"from": [5000, 300], "to": [5000, 7700], "thickness": 100}));
+    let r = run(&mut s, "scan_accept", json!({"walls": all, "level": level, "height": 3000}));
+    let made: Vec<u64> = r["made"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    assert_eq!(made.len(), 6, "{r}");
+    let roof = json!({"level": level, "boundary": ring, "offset": 3000, "slope": 30, "gables": [1, 3]});
+    let mut kept = Session::new();
+    kept.model = s.model.clone();
+    let r = run(&mut s, "scan_accept", json!({"roofs": [roof.clone()]}));
+    let roof_id = r["made"][0].as_u64().unwrap();
+    let mut attached: Vec<u64> = r["attached"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    attached.sort();
+    // The gable ends (edges 1 and 3) and the wall across rise into it; the eaves already meet it; the one along the ridge
+    // stops short.
+    assert_eq!(attached, vec![made[1], made[3], made[5]], "{r}");
+    let guid = s.model.guid(roof_id);
+    for id in &made {
+        let Some(crate::model::Element::Wall(w)) = s.model.elements.get(*id) else { panic!("no wall {id}") };
+        assert_eq!(w.attach_top == Some(guid), attached.contains(id), "{id}");
+    }
+    // Asked not to, it leaves them.
+    let r = run(&mut kept, "scan_accept", json!({"roofs": [roof], "attach": false}));
+    assert!(r.get("attached").is_none(), "{r}");
+    assert!(kept.model.elements.values().all(|e| !matches!(e, crate::model::Element::Wall(w) if w.attach_top.is_some())));
+}
+
+#[test]
 fn what_a_scan_shows_is_built_existing_even_while_new_construction_is_drawn() {
     // The desktop draws in its view's phase, New Construction; what the scan shows stood before it.
     let mut s = Session::new();

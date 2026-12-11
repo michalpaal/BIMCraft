@@ -337,6 +337,9 @@ fn scan_to_model_proposes_the_roofs_shows_them_on_the_plan_and_builds_the_kept_o
     }
     // Kept and built, one undo step.
     press(&mut h, "Accept (A)");
+    // The walls under them are attached unless that's ticked off.
+    assert!(h.query_by_label("Attach the walls under them").is_some());
+    assert!(h.state().scan_to_model.as_ref().unwrap().attach_walls);
     press(&mut h, "Create 1 Roofs");
     assert_eq!(roofs(&h), before + 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
     assert_eq!(h.state().scan_to_model.as_ref().unwrap().roofs[0].choice, Choice::Made);
