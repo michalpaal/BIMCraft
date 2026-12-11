@@ -548,6 +548,22 @@ pub static ALL: &[Command] = &[
          points), given the status existing as scan_accept does unless `existing` is false",
         scan_terrain,
     ),
+    other(
+        "scan_deviation",
+        ui_msg!("Scan Deviation"),
+        "{cloud, spacing?, reach?, sample?} how far the model stands from a scan (`cloud`, the point cloud's id), read \
+         `spacing` mm apart (100; 20 to 500): each point's distance to the nearest face of the model the 3D view draws, \
+         up to `reach` mm (300; 20 to 2000). Replies with the points measured (`points`), those with a face within reach \
+         (`near`, and that as `coverage`), the share of those within 10, 20, 50 and 100 mm (`bands` [{within, share}]), \
+         their `median` and `rms`; for each element the points are nearest (`elements`, most first) its `points`, \
+         `median` distance, `mean` signed (more than 0 where the scan stands in front of its faces, the element behind \
+         it), `rms`, whether it is `off` (its median over 30 mm, with 100 points or more) and the box of its points (`min`, \
+         `max`), and the ids `off`; the \
+         places the model has nothing within reach of, largest first (`missing` [{min, max, points, kind}]: `ground` \
+         where it lies flat on the scan's ground, `flat` for a floor, a ceiling or a slab, else `other`); and `sample` points for drawing, at most `sample` (20000; 0 to \
+         200000) [x, y, z, distance or null]. Changes nothing",
+        scan_deviation,
+    ),
     edit_files(
         "import_mesh",
         ui_msg!("Import Mesh"),
@@ -12463,6 +12479,49 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     };
     let r = column(s, &json!({"at": at, "type": name, "angle": angle, "level": level, "height": height}))?;
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
+}
+
+/// How far the model stands from a scan: `scan_deviation`.
+fn scan_deviation(s: &mut Session, p: &Value) -> R {
+    let c = "scan_deviation";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", 100.0, 20.0, 500.0)?;
+    let reach = within(c, p, "reach", 300.0, 20.0, 2000.0)?;
+    let sample = within(c, p, "sample", 20_000.0, 0.0, 200_000.0)? as usize;
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let d = crate::scan_model::deviation::deviation(&s.model, &pc, spacing, reach, sample, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let mm = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let m = &s.model;
+    let elements: Vec<Value> = d
+        .elements
+        .iter()
+        .map(|e| {
+            json!({
+                "id": e.id, "category": m.elements.get(e.id).map(|x| x.category()), "points": e.points,
+                "median": mm(e.median), "mean": mm(e.mean), "rms": mm(e.rms), "off": e.off,
+                "min": [mm(e.min[0]), mm(e.min[1]), mm(e.min[2])], "max": [mm(e.max[0]), mm(e.max[1]), mm(e.max[2])],
+            })
+        })
+        .collect();
+    let off: Vec<u64> = d.elements.iter().filter(|e| e.off).map(|e| e.id).collect();
+    let xyz = |q: [f64; 3]| [mm(q[0]), mm(q[1]), mm(q[2])];
+    Ok(json!({
+        "points": d.points,
+        "near": d.near,
+        "coverage": if d.points == 0 { 0.0 } else { (d.near as f64 / d.points as f64 * 1000.0).round() / 1000.0 },
+        "bands": d.bands.iter().map(|(b, sh)| json!({"within": b, "share": (sh * 1000.0).round() / 1000.0})).collect::<Vec<_>>(),
+        "median": mm(d.median),
+        "rms": mm(d.rms),
+        "elements": elements,
+        "off": off,
+        "missing": d.missing.iter().map(|x| json!({"min": xyz(x.min), "max": xyz(x.max), "points": x.points, "kind": x.kind})).collect::<Vec<_>>(),
+        "sample": d.sample.iter().map(|(q, dist)| json!([mm(q[0]), mm(q[1]), mm(q[2]), dist.map(mm)])).collect::<Vec<_>>(),
+    }))
 }
 
 /// The ground of a scan: `scan_terrain`.

@@ -3715,6 +3715,12 @@ impl Scene {
         }))
     }
 
+    /// Every triangle the scene draws but the masses', in model coordinates, with the element it is of: what a scan is measured
+    /// against ([`crate::scan_model::deviation`]).
+    pub fn triangles(&self) -> impl Iterator<Item = (Id, [P3; 3])> + '_ {
+        self.tris.iter().filter(|t| !self.masses.contains(&t.owner)).map(|t| (t.owner, t.p))
+    }
+
     /// The elements the scene draws, each once: what a 3D view may offer as a candidate.
     pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
         self.spans.iter().map(|s| s.id)

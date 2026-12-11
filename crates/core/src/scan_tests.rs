@@ -949,6 +949,42 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
 }
 
 #[test]
+fn scan_deviation_says_a_wall_built_40_mm_off_its_scan_is_off_and_where_the_model_lacks_what_the_scan_shows() {
+    // A 300 mm wall's two faces, and a fence 10 m off that nothing models.
+    let f = vec![
+        wall(0.0, -150.0, 6000.0, -150.0, 0.0, 3000.0),
+        wall(0.0, 150.0, 6000.0, 150.0, 0.0, 3000.0),
+        wall(10_000.0, 5000.0, 12_000.0, 5000.0, 0.0, 2000.0),
+    ];
+    let mut s = Session::new();
+    let pts = points(&f, 40.0);
+    let path = xyz("deviation", "wall.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    // Built 40 mm north of where it stands.
+    let r = run(&mut s, "scan_accept", json!({"walls": [{"from": [0, 40], "to": [6000, 40], "thickness": 300}], "height": 3000}));
+    let wall_id = r["made"][0].as_u64().unwrap();
+    let d = run(&mut s, "scan_deviation", json!({"cloud": id, "spacing": 50, "sample": 500}));
+    let element = d["elements"].as_array().unwrap().iter().find(|e| e["id"] == json!(wall_id)).cloned().unwrap_or_else(|| panic!("{d}"));
+    assert!((element["median"].as_f64().unwrap() - 40.0).abs() < 5.0, "{element}");
+    assert_eq!(element["off"], json!(true), "{element}");
+    assert_eq!(d["off"], json!([wall_id]), "{d}");
+    assert_eq!(element["category"], json!("wall"), "{element}");
+    // Within 50 mm, nearly all it measured; the fence listed as what the model lacks.
+    let share =
+        |b: f64| d["bands"].as_array().unwrap().iter().find(|x| x["within"] == json!(b)).map(|x| x["share"].as_f64().unwrap()).unwrap();
+    assert!(share(50.0) > 0.95 && share(20.0) < 0.2, "{}", d["bands"]);
+    let missing = d["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{d}");
+    assert!(missing[0]["min"][0].as_f64().unwrap() > 9000.0 && missing[0]["kind"] == json!("other"), "{}", missing[0]);
+    assert!(d["sample"].as_array().unwrap().len() <= 500);
+    // Nothing changed.
+    assert!(s.model.elements.get(wall_id).is_some());
+    let e = s.execute("scan_deviation", &json!({"cloud": id, "reach": -5})).unwrap_err();
+    assert!(e.contains("`reach`"), "{e}");
+}
+
+#[test]
 fn scan_terrain_finds_the_ground_round_a_building_and_builds_a_toposolid_on_it_also_from_a_review() {
     // A yard rising 1 in 20 to the north round a 10 m square building with a flat roof 3 m up, nothing seen inside.
     let rise = 0.05;

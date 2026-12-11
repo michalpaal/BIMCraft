@@ -235,10 +235,23 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - Rasters each wall's face from the points near it and finds gaps.
   - A gap that reaches the floor becomes a door; one with a sill becomes a window.
   - Each gets the nearest existing door or window type by width and height.
-- **`scan_deviation {cloud, level?}`.**
-  - For each point, the distance to the nearest model face.
-  - Gives a summary (how much lies within 10, 20 and 50 mm) and a colour mode for views.
-  - It's the check after either kind of modelling: by these commands or by hand.
+- <a id="deviation"></a>**`scan_deviation {cloud, spacing?, reach?, sample?}`.** How far the model stands from the scan
+  (`scan_model/deviation.rs`): the check after modelling, by these commands or by hand, and the measure the finders are
+  tuned by.
+  - The scan read 100 mm apart (`spacing`), each point's distance to the nearest triangle of the 3D scene (masses left out),
+    up to 300 mm (`reach`), found through a grid of cells as wide as twice the reach; signed by the triangle's side, so more
+    than 0 is a scan in front of the face (the element stands behind it).
+  - **The whole:** the points measured, those with a face within reach (`coverage`), the share of those within 10, 20, 50 and
+    100 mm (`bands`), their median and root mean square.
+  - **Each element** the points are nearest: how many, the median distance, the mean signed, the box of its points, and `off`
+    when its median is over 30 mm (`OFF`) with 100 points or more (`SEEN`).
+  - **What the model lacks:** the points with nothing within reach, in 500 mm cubes of 5 points or more, joined where they
+    touch, flat cubes (rising at most 100 mm) only with flat ones, so a missing floor is not one place with the walls over
+    it; each `ground` (flat, on the scan's lowest), `flat` (a floor, a ceiling, a slab) or `other`, the largest 100.
+  - `sample` points (20,000) with their distances, for drawing. It changes nothing, and runs ahead in the window.
+  - **On the first test project**, with its storeys, walls, roofs and terrain found and built: 827,000 points in 1.1 s, 76%
+    with the model near, 51% of those within 20 mm, the median 19 mm; 72 of 234 walls and 2 of 4 roofs off. Most of what it
+    lacks is the floors and ceilings no step builds yet.
 
 A proposal's items carry **stable keys**, so an agent or the review panel can say "apply walls 3, 7 and 12" (`apply: [3, 7,
 12]`). Each item also carries the evidence it came from (a point count and the fitting error in mm), so the reasons can be
@@ -305,8 +318,8 @@ agent can drive the same flow.
 
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
-- **The scan** placed in the project, picked at the top, and four steps: **1 Storeys**, **2 Walls** (on a level picked),
-  **3 Roofs** and **4 Terrain** (both over the whole scan).
+- **The scan** placed in the project, picked at the top, and five steps: **1 Storeys**, **2 Walls** (on a level picked),
+  **3 Roofs** and **4 Terrain** (both over the whole scan), and **5 Check**.
 - **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
   which runs `scan_levels`, `scan_walls`, `scan_roofs` or `scan_terrain` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
@@ -325,6 +338,12 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
 - **The ground** is one row: its survey points, area and lowest and highest, and the cells left out under roofs and over the
   ground; every plan draws its outline and its points as dots, the 3D view its points where they are and its outline at the
   lowest. **Create Terrain** builds the toposolid with `scan_accept {terrain}`.
+- **Check** (Check Against the Scan, `scan_deviation`) says how much of the scan has the model near, its middle distance and
+  the share in each band, and lists the elements off (most off first, how far, in front of the scan or behind it) and then
+  the places the model lacks (the ground last). Its points are drawn coloured by distance: green within 10 mm, yellow 20,
+  orange 50, red further, magenta with nothing near; a plan only its storey's, from its level up to the next. Picking an
+  element's row selects it and shows it in the plan it stands in (in the 3D view, turns about it); picking a place outlines
+  its box and centres on it. It has nothing to accept.
 - **Keys**, while the pointer is over the window: A keeps, R drops, N leaves the current row, each going on to the next open one;
   Shift+A keeps every open one at least 0.8 sure, and Accept All every open one, those dropped staying dropped. The same
   are buttons. The window is as tall as its list, which scrolls past half the screen. A click on a proposal in the plan

@@ -28,6 +28,8 @@ pub(crate) enum Step {
     Walls,
     Roofs,
     Terrain,
+    /// How far what was built stands from the scan: `scan_deviation`.
+    Check,
 }
 
 /// What the user said of a proposal.
@@ -122,6 +124,123 @@ pub(crate) struct TerrainRow {
     pub(crate) proposal: Value,
 }
 
+/// What `scan_deviation` said of the model: its summary, the rows to look at, and points to draw coloured by distance.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CheckReport {
+    pub(crate) points: u64,
+    pub(crate) coverage: f64,
+    pub(crate) median: f64,
+    /// Each band (mm) and the share of the points near the model within it.
+    pub(crate) bands: Vec<(f64, f64)>,
+    pub(crate) rows: Vec<CheckRow>,
+    /// Points, each with its distance, or none where the model has nothing near.
+    pub(crate) sample: Vec<([f64; 3], Option<f64>)>,
+}
+
+/// An element standing off its scan, or a place the scan shows and the model lacks.
+#[derive(Clone, Debug)]
+pub(crate) struct CheckRow {
+    /// The element; none for a place the model lacks.
+    pub(crate) id: Option<Id>,
+    /// Its category, or what the place seems to be (`ground`, `flat`, `other`).
+    pub(crate) kind: String,
+    pub(crate) points: u64,
+    pub(crate) median: f64,
+    pub(crate) mean: f64,
+    /// The box of its points.
+    pub(crate) min: [f64; 3],
+    pub(crate) max: [f64; 3],
+}
+
+/// `scan_deviation`'s reply as a report: the elements off first, most off first, then the places the model lacks, largest
+/// first (the ground last).
+pub(crate) fn check_report(r: &Value) -> CheckReport {
+    let p3 = |v: &Value| -> Option<[f64; 3]> {
+        match v.as_array().map(Vec::as_slice) {
+            Some([x, y, z]) => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+            _ => None,
+        }
+    };
+    let mut off: Vec<CheckRow> = r["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["off"] == json!(true))
+        .map(|e| CheckRow {
+            id: e["id"].as_u64(),
+            kind: e["category"].as_str().unwrap_or_default().to_string(),
+            points: e["points"].as_u64().unwrap_or(0),
+            median: f(e, "median"),
+            mean: f(e, "mean"),
+            min: p3(&e["min"]).unwrap_or_default(),
+            max: p3(&e["max"]).unwrap_or_default(),
+        })
+        .collect();
+    off.sort_by(|a, b| b.median.total_cmp(&a.median));
+    let mut missing: Vec<CheckRow> = r["missing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| {
+            Some(CheckRow {
+                id: None,
+                kind: x["kind"].as_str().unwrap_or("other").to_string(),
+                points: x["points"].as_u64().unwrap_or(0),
+                median: 0.0,
+                mean: 0.0,
+                min: p3(&x["min"])?,
+                max: p3(&x["max"])?,
+            })
+        })
+        .collect();
+    missing.sort_by_key(|x| (x.kind == "ground", std::cmp::Reverse(x.points)));
+    off.extend(missing);
+    let sample = r["sample"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| {
+            let a = q.as_array()?;
+            Some(([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?], a.get(3).and_then(Value::as_f64)))
+        })
+        .collect();
+    CheckReport {
+        points: r["points"].as_u64().unwrap_or(0),
+        coverage: f(r, "coverage"),
+        median: f(r, "median"),
+        bands: r["bands"].as_array().into_iter().flatten().map(|b| (f(b, "within"), f(b, "share"))).collect(),
+        rows: off,
+        sample,
+    }
+}
+
+/// A point's colour by how far it stands from the model: green within 10 mm, yellow within 20, orange within 50, red
+/// further, and magenta where the model has nothing near.
+pub(crate) fn distance_ink(d: Option<f64>) -> Color32 {
+    match d.map(f64::abs) {
+        Some(d) if d <= 10.0 => Color32::from_rgb(40, 170, 80),
+        Some(d) if d <= 20.0 => Color32::from_rgb(200, 200, 40),
+        Some(d) if d <= 50.0 => Color32::from_rgb(240, 140, 20),
+        Some(_) => Color32::from_rgb(220, 40, 40),
+        None => Color32::from_rgb(200, 40, 200),
+    }
+}
+
+/// A place's or an element's kind, in words to translate.
+fn check_kind(kind: &str) -> &'static str {
+    match kind {
+        "ground" => msg!("Ground the model lacks"),
+        "flat" => msg!("Floor or ceiling the model lacks"),
+        "other" => msg!("Something the model lacks"),
+        "wall" => msg!("Wall"),
+        "roof" => msg!("Roof"),
+        "column" => msg!("Column"),
+        "floor" => msg!("Floor"),
+        "toposolid" => msg!("Toposolid"),
+        _ => msg!("Element"),
+    }
+}
+
 /// What makes a proposed column, as `scan_accept` takes it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnShape {
@@ -149,6 +268,7 @@ pub(crate) struct ScanToModel {
     pub(crate) walls: Vec<WallRow>,
     pub(crate) roofs: Vec<RoofRow>,
     pub(crate) terrain: Vec<TerrainRow>,
+    pub(crate) check: Option<CheckReport>,
     /// How tall the walls are built: the storey's ceiling less its floor, as `scan_walls` said.
     pub(crate) height: f64,
     /// The row the keys act on.
@@ -176,6 +296,7 @@ impl ScanToModel {
             walls: Vec::new(),
             roofs: Vec::new(),
             terrain: Vec::new(),
+            check: None,
             height: 2700.0,
             current: None,
             reveal: false,
@@ -199,6 +320,7 @@ impl ScanToModel {
             Step::Walls => self.walls.iter().map(|w| w.choice).collect(),
             Step::Roofs => self.roofs.iter().map(|r| r.choice).collect(),
             Step::Terrain => self.terrain.iter().map(|r| r.choice).collect(),
+            Step::Check => Vec::new(),
         }
     }
 
@@ -208,6 +330,7 @@ impl ScanToModel {
             Step::Walls => self.walls.get_mut(i).map(|w| &mut w.choice),
             Step::Roofs => self.roofs.get_mut(i).map(|r| &mut r.choice),
             Step::Terrain => self.terrain.get_mut(i).map(|r| &mut r.choice),
+            Step::Check => None,
         };
         if let Some(choice) = row.filter(|c| **c != Choice::Made) {
             *choice = c;
@@ -250,6 +373,7 @@ impl ScanToModel {
             Step::Walls => self.walls.iter().enumerate().filter(|(_, w)| w.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Roofs => self.roofs.iter().enumerate().filter(|(_, r)| r.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Terrain => (0..self.terrain.len()).collect(),
+            Step::Check => Vec::new(),
         };
         let choices = self.choices();
         for i in sure {
@@ -486,6 +610,7 @@ impl BimApp {
             },
             Step::Roofs => ("scan_roofs", json!({"cloud": cloud})),
             Step::Terrain => ("scan_terrain", json!({"cloud": cloud})),
+            Step::Check => ("scan_deviation", json!({"cloud": cloud})),
         };
         let progress = Arc::new(Progress::new());
         let (send, answer) = channel();
@@ -545,6 +670,15 @@ impl BimApp {
                     d.message =
                         Some((tf("{} ground points found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
                 }
+                Step::Check => {
+                    let report = check_report(&r);
+                    d.current = None;
+                    d.message = Some((
+                        tf("{} points measured in {} s.", &[&report.points.to_string(), &job.since.elapsed().as_secs().to_string()]),
+                        false,
+                    ));
+                    d.check = Some(report);
+                }
             },
             Err(e) => {
                 let e = if e.ends_with(CANCELLED) { t("Cancelled.").to_string() } else { e };
@@ -580,6 +714,7 @@ impl BimApp {
                 Some(r) => json!({"terrain": r.proposal}),
                 None => return,
             },
+            Step::Check => return,
         };
         match self.exec("scan_accept", &params) {
             Ok(r) => {
@@ -597,6 +732,7 @@ impl BimApp {
                     Step::Walls => d.walls.iter_mut().filter(|w| w.choice == Choice::Accept).for_each(|w| w.choice = Choice::Made),
                     Step::Roofs => d.roofs.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
                     Step::Terrain => d.terrain.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
+                    Step::Check => {}
                 }
                 let mut text = tf("{} made, one undo step.", &[&made.to_string()]);
                 if let Some(deleted) = r["deleted"].as_array().filter(|d| !d.is_empty()) {
@@ -630,6 +766,38 @@ impl BimApp {
         }
         if let Some(key) = self.plan_key() {
             self.canvas.centre(key, bimcraft_core::geom::P2(m[0], m[1]));
+        }
+    }
+
+    /// Shows the current row of the check: an element selected and shown in the plan it stands in, or the 3D view turning about
+    /// it; a place the model lacks, centred on.
+    fn scan_show_check(&mut self, d: &ScanToModel) {
+        let Some(r) = d.current.and_then(|i| d.check.as_ref()?.rows.get(i)) else { return };
+        let middle = |lo: [f64; 3], hi: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0) };
+        let at = match r.id {
+            Some(id) => {
+                self.selection.clear();
+                self.selection.push(id);
+                let m = Arc::clone(&self.session.model);
+                if self.sheet != Sheet::View3D
+                    && let Some((level, [lo, hi])) = bimcraft_core::inquiry::shown(&m, &[id])
+                {
+                    self.open_sheet(Sheet::Plan(level));
+                    self.canvas.show(level, lo, hi);
+                    return;
+                }
+                middle(r.min, r.max)
+            }
+            None => middle(r.min, r.max),
+        };
+        if self.sheet == Sheet::View3D {
+            if let Some(cam) = self.orbit.camera.as_mut() {
+                cam.target = at;
+            }
+            return;
+        }
+        if let Some(key) = self.plan_key() {
+            self.canvas.centre(key, bimcraft_core::geom::P2(at[0], at[1]));
         }
     }
 
@@ -683,6 +851,7 @@ impl BimApp {
                         (Step::Walls, msg!("2 Walls")),
                         (Step::Roofs, msg!("3 Roofs")),
                         (Step::Terrain, msg!("4 Terrain")),
+                        (Step::Check, msg!("5 Check")),
                     ] {
                         if ui.selectable_label(d.step == step, t(label)).clicked() && d.step != step {
                             d.step = step;
@@ -728,6 +897,7 @@ impl BimApp {
                             Step::Walls => msg!("Find Walls"),
                             Step::Roofs => msg!("Find Roofs"),
                             Step::Terrain => msg!("Find Terrain"),
+                            Step::Check => msg!("Check Against the Scan"),
                         };
                         if ui.add_enabled(d.cloud.is_some(), egui::Button::new(t(label))).clicked() {
                             find = Some(d.step);
@@ -783,7 +953,7 @@ impl BimApp {
                         Step::Walls if columns => msg!("Create {} Walls and Columns"),
                         Step::Walls => msg!("Create {} Walls"),
                         Step::Roofs => msg!("Create {} Roofs"),
-                        Step::Terrain => msg!("Create Terrain"),
+                        Step::Terrain | Step::Check => msg!("Create Terrain"),
                     };
                     let words = if d.step == Step::Terrain { t(words).to_string() } else { tf(words, &[&kept.to_string()]) };
                     if ui.add_enabled(kept > 0 && d.job.is_none(), egui::Button::new(RichText::new(words).strong())).clicked() {
@@ -920,6 +1090,54 @@ impl BimApp {
                                 );
                             }
                         }
+                        Step::Check => {
+                            if let Some(c) = &d.check {
+                                let bands: Vec<String> = c.bands.iter().map(|(b, sh)| format!("≤ {} mm {:.0}%", b, sh * 100.0)).collect();
+                                ui.label(
+                                    RichText::new(tf(
+                                        "{}% of the scan has the model near · in the middle {} off",
+                                        &[&format!("{:.0}", c.coverage * 100.0), &m.units.with_unit(c.median)],
+                                    ))
+                                    .strong(),
+                                );
+                                ui.label(RichText::new(bands.join("  ·  ")).color(pal().muted));
+                                if c.rows.is_empty() {
+                                    ui.label(t("Nothing off and nothing missing."));
+                                }
+                                for (i, r) in c.rows.iter().enumerate() {
+                                    let text = match r.id {
+                                        Some(id) => format!(
+                                            "{} {}  ·  {} {}  ·  {} {}  ·  {} {}",
+                                            t(check_kind(&r.kind)),
+                                            id,
+                                            t("off by"),
+                                            m.units.with_unit(r.median),
+                                            t(if r.mean >= 0.0 { msg!("behind the scan") } else { msg!("in front of the scan") }),
+                                            m.units.with_unit(r.mean.abs()),
+                                            r.points,
+                                            t("points"),
+                                        ),
+                                        None => format!(
+                                            "{}  ·  {} × {} m  ·  {} {}",
+                                            t(check_kind(&r.kind)),
+                                            ((r.max[0] - r.min[0]) / 100.0).round() / 10.0,
+                                            ((r.max[1] - r.min[1]) / 100.0).round() / 10.0,
+                                            r.points,
+                                            t("points"),
+                                        ),
+                                    };
+                                    let colour = if r.id.is_some() { distance_ink(Some(r.median)) } else { distance_ink(None) };
+                                    let row = ui.horizontal(|ui| {
+                                        ui.label(RichText::new("●").color(colour));
+                                        ui.selectable_label(d.current == Some(i), text)
+                                    });
+                                    if row.inner.clicked() {
+                                        d.current = Some(i);
+                                        show = true;
+                                    }
+                                }
+                            }
+                        }
                     },
                 );
                 if let Some((text, error)) = &d.message {
@@ -956,6 +1174,9 @@ impl BimApp {
         if show && d.step == Step::Roofs {
             self.scan_show_roof(&d);
         }
+        if show && d.step == Step::Check {
+            self.scan_show_check(&d);
+        }
         if open {
             self.scan_to_model = Some(d);
         } else if let Some(job) = d.job {
@@ -978,6 +1199,10 @@ impl BimApp {
         }
         if d.step == Step::Terrain {
             paint_terrain(d, p, screen, true);
+            return;
+        }
+        if d.step == Step::Check {
+            paint_check(d, p, screen, None);
             return;
         }
         let Some(level) = d.walls_level.filter(|_| d.step == Step::Walls) else { return };
@@ -1136,6 +1361,15 @@ impl BimApp {
             paint_terrain(d, p, &|q: [f64; 3]| screen([q[0], q[1]]), false);
             return;
         }
+        if d.step == Step::Check {
+            // The points of the storey the plan shows: from its level up to the next.
+            let m = &self.session.model;
+            let low = m.elevation(level);
+            let high = m.levels().iter().map(|l| l.1.elevation).filter(|z| *z > low + 1.0).fold(f64::INFINITY, f64::min);
+            let high = if high.is_finite() { high } else { low + 4000.0 };
+            paint_check(d, p, &|q: [f64; 3]| screen([q[0], q[1]]), Some((low, high)));
+            return;
+        }
         if d.step != Step::Walls || d.walls_level != Some(level) {
             return;
         }
@@ -1207,6 +1441,30 @@ fn paint_terrain(d: &ScanToModel, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui
             if at.is_finite() {
                 p.circle_filled(at, 2.0, colour);
             }
+        }
+    }
+}
+
+/// The check's points through `screen`, each coloured by how far it stands from the model (only those between `storey`'s
+/// heights, on a plan), and the current row's box outlined.
+fn paint_check(d: &ScanToModel, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui::Pos2, storey: Option<(f64, f64)>) {
+    let Some(c) = &d.check else { return };
+    for (q, dist) in &c.sample {
+        if storey.is_some_and(|(lo, hi)| q[2] < lo || q[2] >= hi) {
+            continue;
+        }
+        let at = screen(*q);
+        if at.is_finite() {
+            p.rect_filled(egui::Rect::from_center_size(at, vec2(2.5, 2.5)), 0.0, distance_ink(*dist));
+        }
+    }
+    let Some(r) = d.current.and_then(|i| c.rows.get(i)) else { return };
+    let (lo, hi) = (r.min, r.max);
+    let corners = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]];
+    for z in [lo[2], hi[2]] {
+        let ring: Vec<egui::Pos2> = corners.iter().map(|q| screen([q[0], q[1], z])).collect();
+        if ring.iter().all(|q| q.is_finite()) {
+            p.add(egui::Shape::closed_line(ring, Stroke::new(2.0, pal().accent)));
         }
     }
 }

@@ -57,8 +57,16 @@ fn room_of(column: bool) -> std::path::PathBuf {
             }
         }
     }
-    std::fs::write(&path, text).unwrap();
+    write_whole(&path, &text);
     path
+}
+
+/// Writes `text` to `path` whole: to a file of this thread's first, then moved there, so a test reading it while another
+/// writes it never reads it half written.
+fn write_whole(path: &std::path::Path, text: &str) {
+    let part = path.with_extension(format!("{:?}.part", std::thread::current().id()).replace(['(', ')'], ""));
+    std::fs::write(&part, text).unwrap();
+    std::fs::rename(&part, path).unwrap();
 }
 
 /// Runs the window until the read on its own thread has answered.
@@ -281,7 +289,7 @@ fn gabled() -> std::path::PathBuf {
             }
         }
     }
-    std::fs::write(&path, text).unwrap();
+    write_whole(&path, &text);
     path
 }
 
@@ -384,4 +392,45 @@ fn scan_to_model_finds_the_ground_draws_its_outline_on_the_plan_and_builds_it_as
     press(&mut h, "Create Terrain");
     assert_eq!(toposolids(&h), 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
     assert_eq!(h.state().scan_to_model.as_ref().unwrap().terrain[0].choice, Choice::Made);
+}
+
+#[test]
+fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and_selects_it_when_picked() {
+    let mut h = app("");
+    let r = h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    assert!(r["id"].as_u64().is_some(), "{r}");
+    // Three of the room's walls, the south one built 60 mm into the room; the north one left out.
+    let r = h
+        .state_mut()
+        .session
+        .execute(
+            "scan_accept",
+            &json!({"walls": [
+                {"from": [-200, -40], "to": [6200, -40], "thickness": 200},
+                {"from": [6100, -200], "to": [6100, 4200], "thickness": 200},
+                {"from": [-100, -200], "to": [-100, 4200], "thickness": 200},
+            ], "height": 2700}),
+        )
+        .unwrap();
+    let south = r["made"][0].as_u64().unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "5 Check");
+    press(&mut h, "Check Against the Scan");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    let c = d.check.as_ref().unwrap_or_else(|| panic!("{:?}", d.message));
+    assert!(!c.sample.is_empty() && c.coverage > 0.2 && c.coverage < 1.0, "{:?} {}", c.bands, c.coverage);
+    let off = c.rows.iter().position(|r| r.id == Some(south)).unwrap_or_else(|| panic!("{:?}", c.rows));
+    assert!((c.rows[off].median - 60.0).abs() < 10.0, "{:?}", c.rows[off]);
+    // What the model lacks: the north wall, standing at y 4 to 4.2 m.
+    assert!(c.rows.iter().any(|r| r.id.is_none() && r.min[1] > 3500.0 && r.kind == "other"), "{:?}", c.rows);
+    assert!(c.rows.iter().any(|r| r.id.is_none() && r.kind == "flat"), "the floor and the ceiling: {:?}", c.rows);
+    // Nothing to accept here: the keys and Create are not offered.
+    assert!(h.query_by_label("Accept All").is_none());
+    // A pick of its row selects it.
+    h.get_by_label_contains(&format!("Wall {south}")).click();
+    h.run();
+    assert_eq!(h.state().selection, vec![south]);
 }
