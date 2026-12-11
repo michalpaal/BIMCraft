@@ -132,6 +132,10 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   default); a level the user named keeps its name. And each wall (`from`, `to`, `thickness`) on `level`, `height` tall, of a wall type as
   thick, and each of `roofs` (each as `scan_roofs` replies it) as `scan_roofs` with `apply` builds it, all in one step. The
   desktop's window builds through it.
+- **Existing.** What `scan_accept` and `scan_walls` or `scan_roofs` with `apply` build stood before the work: in a project of
+  two phases or more each wall, column and roof is given the status existing, as the renovation palette gives it (made in
+  the phase before the last), whatever phase is drawn, so new construction is drawn over the survey and a comparative view
+  tells them apart. `existing: false` builds them in the phase drawn.
 - <a id="roofs"></a>**`scan_roofs {cloud, spacing?, min_area?, apply?}`.** Finds the roofs over the whole scan.
   **How `scan_roofs` decides** (`scan_model/roofs.rs`):
   - **The top seen from above.** The highest point in each 100 mm cell of plan. The ground is the 2nd percentile of the

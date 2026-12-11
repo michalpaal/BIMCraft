@@ -948,6 +948,32 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
     assert!(e.unwrap_err().contains("`heights`"));
 }
 
+#[test]
+fn what_a_scan_shows_is_built_existing_even_while_new_construction_is_drawn() {
+    // The desktop draws in its view's phase, New Construction; what the scan shows stood before it.
+    let mut s = Session::new();
+    let phases = s.model.phases.clone();
+    assert!(phases.len() >= 2, "{phases:?}");
+    run(&mut s, "phase", json!({"now": phases[phases.len() - 1]}));
+    let r = run(
+        &mut s,
+        "scan_accept",
+        json!({"walls": [{"from": [0, 0], "to": [5000, 0], "thickness": 300}], "columns": [{"at": [2000, 3000], "width": 400}]}),
+    );
+    let made: Vec<u64> = r["made"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    assert_eq!(made.len(), 2, "{r}");
+    let last = s.model.phases.len() - 1;
+    for id in &made {
+        let e = s.model.elements.get(*id).unwrap();
+        assert_eq!(crate::phasing::status(&s.model, e, last), Some(crate::phasing::Status::Existing), "{id}: {r}");
+    }
+    // Asked not to, it builds them in the phase drawn.
+    let r = run(&mut s, "scan_accept", json!({"walls": [{"from": [0, 6000], "to": [5000, 6000], "thickness": 300}], "existing": false}));
+    let id = r["made"][0].as_u64().unwrap();
+    let e = s.model.elements.get(id).unwrap();
+    assert_eq!(crate::phasing::status(&s.model, e, last), Some(crate::phasing::Status::New));
+}
+
 /// The levels' names, lowest first.
 fn level_names(s: &Session) -> Vec<(String, f64)> {
     let mut v: Vec<(String, f64)> = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();

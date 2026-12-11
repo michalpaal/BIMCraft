@@ -469,7 +469,7 @@ pub static ALL: &[Command] = &[
         ui_msg!("Accept Scan Proposals"),
         &[],
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
-         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it]} \
+         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?} \
          builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -480,14 +480,15 @@ pub static ALL: &[Command] = &[
          `Scan <thickness>`); and each column there, `width` along `angle` degrees by `depth`, or round `width` across, of a \
          column type as wide (rounded to 5 mm: one of the project's within 3 mm, or a new `Scan <width> x <depth>` or \
          `Scan Ø<width>`). Replies `made`, all in one step. Each of `roofs` (each as `scan_roofs` replies it: `level`, `boundary`, `offset`, `slope`, `slopes`, `gables`, \
-         `heights`, `folds`) is built as `scan_roofs` with `apply` builds it",
+         `heights`, `folds`) is built as `scan_roofs` with `apply` builds it What it builds stood before the work: with two phases or more it is given the status existing (as the \
+         renovation palette gives it), whatever phase is drawn, unless `existing` is false",
         scan_accept,
     ),
     edit(
         "scan_walls",
         ui_msg!("Scan Walls"),
         &[],
-        "{cloud, level?, band?: [lo, hi], spacing?, min_length?, apply?} finds the walls of a storey in a scan (`cloud`, the \
+        "{cloud, level?, band?: [lo, hi], spacing?, min_length?, apply?, existing?} finds the walls of a storey in a scan (`cloud`, the \
          point cloud's id) on `level` (the lowest unless given): the faces standing between `lo` and `hi` mm over the level (by \
          default from 2150, over the doors, to 100 under the ceiling the scan shows, where walls run unbroken over doors and \
          windows and over the furniture), read `spacing` mm apart (20; 5 to 100), each `min_length` mm long at least (500), \
@@ -500,14 +501,15 @@ pub static ALL: &[Command] = &[
          `key` (after the walls'), its middle `at`, `width` along `angle` degrees and `depth`, whether `round` (then `width` \
          across), `points`, `confidence` and `reasons`. It changes nothing unless `apply` is true (every wall and column) or a \
          list of keys: then each becomes a wall from the level to the top, of a type as thick (one of the project's within 3 \
-         mm, or a new `Scan <thickness>`), or a column as tall, listed in `made`, all in one step",
+         mm, or a new `Scan <thickness>`), or a column as tall, listed in `made`, all in one step What it builds stood before the work: with two phases or more it is given the status existing (as the \
+         renovation palette gives it), whatever phase is drawn, unless `existing` is false",
         scan_walls,
     ),
     edit(
         "scan_roofs",
         ui_msg!("Scan Roofs"),
         &[],
-        "{cloud, spacing?, min_area?, apply?} finds the roofs in a scan (`cloud`, the point cloud's id): its top seen from \
+        "{cloud, spacing?, min_area?, apply?, existing?} finds the roofs in a scan (`cloud`, the point cloud's id): its top seen from \
          above in cells of 100 mm, read `spacing` mm apart (50; 20 to 200), where it stands 2.2 m over the ground and faces up, \
          split into planes of `min_area` m² at least (2; 0.5 to 1000), the planes meeting without a step joined into roofs. \
          Replies `roofs`, each with its `key`, `kind` (flat, shed, gable, hip or complex), its eaves' outline `boundary` \
@@ -524,7 +526,8 @@ pub static ALL: &[Command] = &[
          against the roofs', under a third of theirs: what a pane of glass mirrors); \
          and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
          a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
-         scan's is, listed in `made`, all in one step",
+         scan's is, listed in `made`, all in one step What it builds stood before the work: with two phases or more it is given the status existing (as the \
+         renovation palette gives it), whatever phase is drawn, unless `existing` is false",
         scan_roofs,
     ),
     edit_files(
@@ -12164,6 +12167,9 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
                 made.push(scan_column(s, k.at, (k.width, k.depth), k.angle, k.round, level_id, height)?);
             }
         }
+        if flag_or(c, p, "existing", true)? {
+            scan_existing(s, &made)?;
+        }
         out["made"] = json!(made);
     }
     Ok(out)
@@ -12275,6 +12281,9 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 return Err(bad(c, "the project has no level to stand a roof on"));
             }
             made.push(scan_roof(s, c, r)?);
+        }
+        if flag_or(c, p, "existing", true)? {
+            scan_existing(s, &made)?;
         }
         out["made"] = json!(made);
     }
@@ -12404,6 +12413,32 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     };
     let r = column(s, &json!({"at": at, "type": name, "angle": angle, "level": level, "height": height}))?;
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
+}
+
+/// What a scan showed stood before the work: `made`'s elements that have a phase (not the levels) given the status existing,
+/// as the renovation palette gives it, whatever phase is drawn. A project of one phase leaves them in it.
+fn scan_existing(s: &mut Session, made: &[u64]) -> Result<(), String> {
+    if s.model.phases.len() < 2 {
+        return Ok(());
+    }
+    let ids: Vec<u64> = made
+        .iter()
+        .copied()
+        .filter(|id| s.model.elements.get(*id).is_some_and(|e| e.params().is_some() && !matches!(e, Element::Level(_))))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    renovation(s, &json!({"status": "existing", "ids": ids}))?;
+    // Made in the first phase, which holds no value: named, so the session's phase isn't given them as made in this command.
+    let Some(first) = s.model.phases.first().cloned() else { return Ok(()) };
+    let m = s.model_mut();
+    for id in ids {
+        if let Some(params) = m.elements.get_mut(id).and_then(Element::params_mut) {
+            params.entry(crate::phasing::CREATED.to_string()).or_insert_with(|| json!(first));
+        }
+    }
+    Ok(())
 }
 
 /// What a review of `scan_levels` and `scan_walls` kept, built without reading the scan again: a level at each of `levels`'
@@ -12578,6 +12613,9 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
             };
             made.push(scan_column(s, at, (width, depth), angle, round, level_id, height)?);
         }
+    }
+    if flag_or(c, p, "existing", true)? {
+        scan_existing(s, &made)?;
     }
     let mut out = json!({"made": made});
     if replace {
