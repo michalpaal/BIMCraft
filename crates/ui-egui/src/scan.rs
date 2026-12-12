@@ -28,6 +28,8 @@ pub(crate) enum Step {
     Walls,
     Roofs,
     Terrain,
+    /// Doors and windows in the walls built: `scan_openings`.
+    Openings,
     /// How far what was built stands from the scan: `scan_deviation`.
     Check,
 }
@@ -122,6 +124,47 @@ pub(crate) struct TerrainRow {
     pub(crate) choice: Choice,
     /// The terrain as `scan_terrain` replied it, which `scan_accept` builds.
     pub(crate) proposal: Value,
+}
+
+/// A door or a window `scan_openings` proposed in a wall of the model.
+#[derive(Clone, Debug)]
+pub(crate) struct OpeningRow {
+    pub(crate) key: u64,
+    pub(crate) wall: Id,
+    pub(crate) door: bool,
+    pub(crate) at: [f64; 2],
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) sill: f64,
+    pub(crate) confidence: f64,
+    pub(crate) reasons: Vec<String>,
+    pub(crate) choice: Choice,
+    /// The opening as `scan_openings` replied it, which `scan_accept` builds.
+    pub(crate) proposal: Value,
+}
+
+/// `scan_openings`' reply as rows, least sure first (as it replies them).
+pub(crate) fn opening_rows(r: &Value) -> Vec<OpeningRow> {
+    r["openings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| {
+            Some(OpeningRow {
+                key: o["key"].as_u64().unwrap_or(0),
+                wall: o["wall"].as_u64()?,
+                door: o["kind"] == json!("door"),
+                at: xy(o, "at"),
+                width: f(o, "width"),
+                height: f(o, "height"),
+                sill: f(o, "sill"),
+                confidence: f(o, "confidence"),
+                reasons: reasons(o),
+                choice: Choice::Open,
+                proposal: o.clone(),
+            })
+        })
+        .collect()
 }
 
 /// What `scan_deviation` said of the model: its summary, the rows to look at, and points to draw coloured by distance.
@@ -268,6 +311,7 @@ pub(crate) struct ScanToModel {
     pub(crate) walls: Vec<WallRow>,
     pub(crate) roofs: Vec<RoofRow>,
     pub(crate) terrain: Vec<TerrainRow>,
+    pub(crate) openings: Vec<OpeningRow>,
     pub(crate) check: Option<CheckReport>,
     /// How tall the walls are built: the storey's ceiling less its floor, as `scan_walls` said.
     pub(crate) height: f64,
@@ -296,6 +340,7 @@ impl ScanToModel {
             walls: Vec::new(),
             roofs: Vec::new(),
             terrain: Vec::new(),
+            openings: Vec::new(),
             check: None,
             height: 2700.0,
             current: None,
@@ -320,6 +365,7 @@ impl ScanToModel {
             Step::Walls => self.walls.iter().map(|w| w.choice).collect(),
             Step::Roofs => self.roofs.iter().map(|r| r.choice).collect(),
             Step::Terrain => self.terrain.iter().map(|r| r.choice).collect(),
+            Step::Openings => self.openings.iter().map(|o| o.choice).collect(),
             Step::Check => Vec::new(),
         }
     }
@@ -330,6 +376,7 @@ impl ScanToModel {
             Step::Walls => self.walls.get_mut(i).map(|w| &mut w.choice),
             Step::Roofs => self.roofs.get_mut(i).map(|r| &mut r.choice),
             Step::Terrain => self.terrain.get_mut(i).map(|r| &mut r.choice),
+            Step::Openings => self.openings.get_mut(i).map(|o| &mut o.choice),
             Step::Check => None,
         };
         if let Some(choice) = row.filter(|c| **c != Choice::Made) {
@@ -373,6 +420,7 @@ impl ScanToModel {
             Step::Walls => self.walls.iter().enumerate().filter(|(_, w)| w.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Roofs => self.roofs.iter().enumerate().filter(|(_, r)| r.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Terrain => (0..self.terrain.len()).collect(),
+            Step::Openings => self.openings.iter().enumerate().filter(|(_, o)| o.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Check => Vec::new(),
         };
         let choices = self.choices();
@@ -610,6 +658,7 @@ impl BimApp {
             },
             Step::Roofs => ("scan_roofs", json!({"cloud": cloud})),
             Step::Terrain => ("scan_terrain", json!({"cloud": cloud})),
+            Step::Openings => ("scan_openings", json!({"cloud": cloud})),
             Step::Check => ("scan_deviation", json!({"cloud": cloud})),
         };
         let progress = Arc::new(Progress::new());
@@ -670,6 +719,15 @@ impl BimApp {
                     d.message =
                         Some((tf("{} ground points found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
                 }
+                Step::Openings => {
+                    d.openings = opening_rows(&r);
+                    d.current = (!d.openings.is_empty()).then_some(0);
+                    let n = d.openings.len();
+                    d.message = Some((
+                        tf("{} doors and windows found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]),
+                        false,
+                    ));
+                }
                 Step::Check => {
                     let report = check_report(&r);
                     d.current = None;
@@ -714,6 +772,10 @@ impl BimApp {
                 Some(r) => json!({"terrain": r.proposal}),
                 None => return,
             },
+            Step::Openings => {
+                let kept: Vec<&Value> = d.openings.iter().filter(|o| o.choice == Choice::Accept).map(|o| &o.proposal).collect();
+                json!({"openings": kept})
+            }
             Step::Check => return,
         };
         match self.exec("scan_accept", &params) {
@@ -732,6 +794,7 @@ impl BimApp {
                     Step::Walls => d.walls.iter_mut().filter(|w| w.choice == Choice::Accept).for_each(|w| w.choice = Choice::Made),
                     Step::Roofs => d.roofs.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
                     Step::Terrain => d.terrain.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
+                    Step::Openings => d.openings.iter_mut().filter(|o| o.choice == Choice::Accept).for_each(|o| o.choice = Choice::Made),
                     Step::Check => {}
                 }
                 let mut text = tf("{} made, one undo step.", &[&made.to_string()]);
@@ -767,6 +830,25 @@ impl BimApp {
         if let Some(key) = self.plan_key() {
             self.canvas.centre(key, bimcraft_core::geom::P2(m[0], m[1]));
         }
+    }
+
+    /// Shows the current opening: the plan of its wall's level centred on it, or the 3D view turning about it.
+    fn scan_show_opening(&mut self, d: &ScanToModel) {
+        let Some(o) = d.current.and_then(|i| d.openings.get(i)) else { return };
+        let m = Arc::clone(&self.session.model);
+        let Some(Element::Wall(w)) = m.elements.get(o.wall) else { return };
+        if self.sheet == Sheet::View3D {
+            if let Some(cam) = self.orbit.camera.as_mut() {
+                cam.target = [o.at[0], o.at[1], m.base_z(w) + o.sill + o.height / 2.0];
+            }
+            return;
+        }
+        let Some(level) = m.elements.id(w.level) else { return };
+        if self.plan_level() != Some(level) {
+            self.open_sheet(Sheet::Plan(level));
+        }
+        let key = self.plan_key().unwrap_or(level);
+        self.canvas.centre(key, bimcraft_core::geom::P2(o.at[0], o.at[1]));
     }
 
     /// Shows the current row of the check: an element selected and shown in the plan it stands in, or the 3D view turning about
@@ -851,7 +933,8 @@ impl BimApp {
                         (Step::Walls, msg!("2 Walls")),
                         (Step::Roofs, msg!("3 Roofs")),
                         (Step::Terrain, msg!("4 Terrain")),
-                        (Step::Check, msg!("5 Check")),
+                        (Step::Openings, msg!("5 Openings")),
+                        (Step::Check, msg!("6 Check")),
                     ] {
                         if ui.selectable_label(d.step == step, t(label)).clicked() && d.step != step {
                             d.step = step;
@@ -897,6 +980,7 @@ impl BimApp {
                             Step::Walls => msg!("Find Walls"),
                             Step::Roofs => msg!("Find Roofs"),
                             Step::Terrain => msg!("Find Terrain"),
+                            Step::Openings => msg!("Find Doors and Windows"),
                             Step::Check => msg!("Check Against the Scan"),
                         };
                         if ui.add_enabled(d.cloud.is_some(), egui::Button::new(t(label))).clicked() {
@@ -953,6 +1037,7 @@ impl BimApp {
                         Step::Walls if columns => msg!("Create {} Walls and Columns"),
                         Step::Walls => msg!("Create {} Walls"),
                         Step::Roofs => msg!("Create {} Roofs"),
+                        Step::Openings => msg!("Create {} Doors and Windows"),
                         Step::Terrain | Step::Check => msg!("Create Terrain"),
                     };
                     let words = if d.step == Step::Terrain { t(words).to_string() } else { tf(words, &[&kept.to_string()]) };
@@ -1090,6 +1175,36 @@ impl BimApp {
                                 );
                             }
                         }
+                        Step::Openings => {
+                            for (i, o) in d.openings.iter().enumerate() {
+                                let mut text = format!(
+                                    "#{}  {}  {} × {}",
+                                    o.key,
+                                    t(if o.door { msg!("Door") } else { msg!("Window") }),
+                                    m.units.with_unit(o.width),
+                                    m.units.with_unit(o.height),
+                                );
+                                if !o.door {
+                                    text.push_str(&format!("  ·  {} {}", t("sill"), m.units.with_unit(o.sill)));
+                                }
+                                text.push_str(&format!("  ·  {} {}  ·  {:.0}%", t("wall"), o.wall, o.confidence * 100.0));
+                                let row = ui.horizontal(|ui| {
+                                    ui.label(RichText::new(t(choice_word(o.choice))).color(ink(o.choice, o.confidence)).strong());
+                                    ui.selectable_label(d.current == Some(i), text)
+                                });
+                                if row.inner.clicked() {
+                                    d.current = Some(i);
+                                    show = true;
+                                }
+                                if d.reveal && d.current == Some(i) {
+                                    row.inner.scroll_to_me(Some(egui::Align::Center));
+                                    d.reveal = false;
+                                }
+                                if !o.reasons.is_empty() {
+                                    ui.label(RichText::new(o.reasons.join("; ")).small().color(pal().muted));
+                                }
+                            }
+                        }
                         Step::Check => {
                             if let Some(c) = &d.check {
                                 let bands: Vec<String> = c.bands.iter().map(|(b, sh)| format!("≤ {} mm {:.0}%", b, sh * 100.0)).collect();
@@ -1177,6 +1292,9 @@ impl BimApp {
         if show && d.step == Step::Check {
             self.scan_show_check(&d);
         }
+        if show && d.step == Step::Openings {
+            self.scan_show_opening(&d);
+        }
         if open {
             self.scan_to_model = Some(d);
         } else if let Some(job) = d.job {
@@ -1203,6 +1321,10 @@ impl BimApp {
         }
         if d.step == Step::Check {
             paint_check(d, p, screen, None);
+            return;
+        }
+        if d.step == Step::Openings {
+            paint_openings(d, m, p, screen, None);
             return;
         }
         let Some(level) = d.walls_level.filter(|_| d.step == Step::Walls) else { return };
@@ -1370,6 +1492,10 @@ impl BimApp {
             paint_check(d, p, &|q: [f64; 3]| screen([q[0], q[1]]), Some((low, high)));
             return;
         }
+        if d.step == Step::Openings {
+            paint_openings(d, &self.session.model, p, &|q: [f64; 3]| screen([q[0], q[1]]), Some(level));
+            return;
+        }
         if d.step != Step::Walls || d.walls_level != Some(level) {
             return;
         }
@@ -1441,6 +1567,60 @@ fn paint_terrain(d: &ScanToModel, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui
             if at.is_finite() {
                 p.circle_filled(at, 2.0, colour);
             }
+        }
+    }
+}
+
+/// The doors and windows proposed through `screen`: each the rectangle it would cut in its wall (on a plan, only its wall's
+/// level's, as a bar across the wall as wide as it), coloured as the other proposals are, the current one in the accent and
+/// numbered.
+fn paint_openings(
+    d: &ScanToModel,
+    m: &bimcraft_core::model::Model,
+    p: &Painter,
+    screen: &dyn Fn([f64; 3]) -> egui::Pos2,
+    plan: Option<Id>,
+) {
+    for (i, o) in d.openings.iter().enumerate() {
+        let Some(Element::Wall(w)) = m.elements.get(o.wall) else { continue };
+        if plan.is_some_and(|l| m.elements.id(w.level) != Some(l)) {
+            continue;
+        }
+        let (dx, dy) = (w.end.0 - w.start.0, w.end.1 - w.start.1);
+        let l = dx.hypot(dy);
+        if l.is_nan() || l <= 0.0 {
+            continue;
+        }
+        let (ux, uy) = (dx / l * o.width / 2.0, dy / l * o.width / 2.0);
+        let current = d.current == Some(i);
+        let colour = if current { pal().accent } else { ink(o.choice, o.confidence) };
+        let stroke = Stroke::new(if current { 3.0 } else { 2.0 }, colour);
+        let (a, b) = ([o.at[0] - ux, o.at[1] - uy], [o.at[0] + ux, o.at[1] + uy]);
+        let label_at;
+        if plan.is_some() {
+            let t = m.thickness(w) / 2.0 + 60.0;
+            let (nx, ny) = (-dy / l * t, dx / l * t);
+            let ring: Vec<egui::Pos2> = [[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [b[0] - nx, b[1] - ny], [a[0] - nx, a[1] - ny]]
+                .iter()
+                .map(|q| screen([q[0], q[1], 0.0]))
+                .collect();
+            if !ring.iter().all(|q| q.is_finite()) {
+                continue;
+            }
+            label_at = ring[0].lerp(ring[1], 0.5);
+            p.add(egui::Shape::convex_polygon(ring, colour.gamma_multiply(0.35), stroke));
+        } else {
+            let (z0, z1) = (m.base_z(w) + o.sill, m.base_z(w) + o.sill + o.height);
+            let ring: Vec<egui::Pos2> =
+                [[a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], z1], [a[0], a[1], z1]].into_iter().map(screen).collect();
+            if !ring.iter().all(|q| q.is_finite()) {
+                continue;
+            }
+            label_at = ring[2].lerp(ring[3], 0.5);
+            p.add(egui::Shape::closed_line(ring, stroke));
+        }
+        if current {
+            p.text(label_at + vec2(0.0, -12.0), Align2::CENTER_CENTER, format!("#{}", o.key), FontId::proportional(13.0), pal().accent);
         }
     }
 }

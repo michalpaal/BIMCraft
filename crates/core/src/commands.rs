@@ -469,7 +469,8 @@ pub static ALL: &[Command] = &[
         ui_msg!("Accept Scan Proposals"),
         &[],
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
-         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?, terrain?} \
+         [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?, terrain?, \
+         openings?: [opening as scan_openings gives it]} \
          builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -483,7 +484,8 @@ pub static ALL: &[Command] = &[
          `heights`, `folds`) is built as `scan_roofs` with `apply` builds it What it builds stood before the work: with two phases or more it is given the status existing (as the \
          renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
          attached to it, listed in `attached`, unless `attach` is false. A roof with `pitched` true (and `heights`) is built sloping by `slopes` and `gables` where the model can slope \
-         it so, else flat by its `heights`. `terrain` is the ground as scan_terrain replies it ({boundary, points, level}), built as it would build it",
+         it so, else flat by its `heights`. `terrain` is the ground as scan_terrain replies it ({boundary, points, level}), built as it would build it; \
+         `openings` the doors and windows as scan_openings replies them ({wall, kind, offset, width, height, sill}), built after the walls",
         scan_accept,
     ),
     edit(
@@ -547,6 +549,23 @@ pub static ALL: &[Command] = &[
          project's default type on the level nearest the ground's lowest, its flat top there, its top shaped by the \
          points), given the status existing as scan_accept does unless `existing` is false",
         scan_terrain,
+    ),
+    edit(
+        "scan_openings",
+        ui_msg!("Scan Openings"),
+        &[],
+        "{cloud, level?, walls?, spacing?, apply?, existing?} the doors and windows a scan (`cloud`, the point cloud's id) \
+         shows in the model's walls: each straight wall's points (read `spacing` mm apart, 30 by default, 10 to 100) within \
+         80 mm of its faces, rastered over its face in 100 mm cells; a gap both faces seen agree on, a rectangle (filling 75% \
+         of its box) clear of the wall's ends and top, 450 mm wide and tall at least (6 m wide at most), its edges at the \
+         nearest points of its reveals, is a door where it reaches the floor (1700 mm tall at least) and a window \
+         otherwise. Gaps where a door or a window stands already are left out. `walls` (ids) are those measured, else every \
+         straight wall on `level` (a name, id or GUID), else every one. Replies with the walls measured (`walls`) and \
+         `openings` [{key, wall, kind: door|window, offset (its middle from the wall's start), width, height, sill, at, \
+         confidence, reasons}], least sure first. `apply` (true, or a list of keys) builds them, each a type of its size \
+         (an existing one of its category within 20 mm, else a new one named for its size), the status existing as the \
+         rest is (`existing`, true by default); a scan_accept {openings} builds a review's",
+        scan_openings,
     ),
     other(
         "scan_deviation",
@@ -12481,6 +12500,142 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
 }
 
+/// The doors and windows a scan shows in the model's walls: `scan_openings`.
+fn scan_openings(s: &mut Session, p: &Value) -> R {
+    let c = "scan_openings";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", 30.0, 10.0, 100.0)?;
+    let level = match p.get("level") {
+        v if absent(v) => None,
+        _ => Some(level_param(c, &s.model, p, "level")?),
+    };
+    let only: Option<Vec<Id>> = match p.get("walls") {
+        v if absent(v) => None,
+        Some(Value::Array(v)) if v.len() <= 100_000 => Some(v.iter().map(|w| element_id(c, &s.model, w)).collect::<Result<_, _>>()?),
+        Some(v) => return Err(bad(c, format!("`walls` is a list of walls' ids, got {v}"))),
+        None => None,
+    };
+    let apply: Option<Option<Vec<u64>>> = match p.get("apply") {
+        v if absent(v) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(None),
+        Some(Value::Array(keys)) => Some(Some(
+            keys.iter().map(|k| k.as_u64().ok_or_else(|| bad(c, format!("`apply`: {k} is no opening's key")))).collect::<Result<_, _>>()?,
+        )),
+        Some(v) => return Err(bad(c, format!("`apply` is true or a list of openings' keys, got {v}"))),
+        None => None,
+    };
+    let existing = flag_or(c, p, "existing", true)?;
+    let m = &s.model;
+    // What the doors and windows take of each wall.
+    let mut taken: BTreeMap<Guid, Vec<(f64, f64)>> = BTreeMap::new();
+    for (_, e) in m.elements.iter() {
+        if let Element::Door(o) | Element::Window(o) = e {
+            let width = m.opening_dims(e).map_or(0.0, |t| t.width);
+            taken.entry(o.host).or_default().push((o.offset - width / 2.0, o.offset + width / 2.0));
+        }
+    }
+    let mut faces = Vec::new();
+    for (wid, e) in m.elements.iter() {
+        let Element::Wall(w) = e else { continue };
+        if only.as_ref().is_some_and(|o| !o.contains(wid)) || level.is_some_and(|l| w.level != l) {
+            continue;
+        }
+        let curtain = m.types.wall.get(&w.type_name).is_some_and(|t| t.curtain.is_some());
+        if w.arc != 0.0 || !w.profile.is_empty() || w.panel_of.is_some() || curtain {
+            continue;
+        }
+        let guid = m.guid(*wid);
+        faces.push(crate::scan_model::openings::WallFace {
+            id: *wid,
+            start: [w.start.0, w.start.1],
+            end: [w.end.0, w.end.1],
+            thickness: m.thickness(w),
+            base: m.base_z(w),
+            top: m.top_z(w),
+            taken: taken.remove(&guid).unwrap_or_default(),
+        });
+    }
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let mut found = crate::scan_model::openings::openings(&s.model, &pc, &faces, spacing, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    found.sort_by(|a, b| a.confidence.total_cmp(&b.confidence).then(a.key.cmp(&b.key)));
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let openings: Vec<Value> = found
+        .iter()
+        .map(|o| {
+            json!({
+                "key": o.key, "wall": o.wall,
+                "kind": if o.kind == crate::scan_model::openings::Kind::Door { "door" } else { "window" },
+                "offset": tenth(o.offset), "width": tenth(o.width), "height": tenth(o.height), "sill": tenth(o.sill),
+                "at": [tenth(o.at[0]), tenth(o.at[1])], "confidence": (o.confidence * 100.0).round() / 100.0, "reasons": o.reasons,
+            })
+        })
+        .collect();
+    let mut out = json!({"walls": faces.len(), "openings": openings});
+    if let Some(keys) = apply {
+        let chosen: Vec<Value> =
+            openings.into_iter().filter(|o| keys.as_ref().is_none_or(|k| o["key"].as_u64().is_some_and(|key| k.contains(&key)))).collect();
+        let mut made = Vec::new();
+        for o in &chosen {
+            made.push(scan_opening(s, c, o)?);
+        }
+        if existing {
+            scan_existing(s, &made)?;
+        }
+        out["made"] = json!(made);
+    }
+    Ok(out)
+}
+
+/// A door or a window a scan showed, from `o` as `scan_openings` replies it ({wall, kind, offset, width, height, sill}), of
+/// a type its size. Its id.
+fn scan_opening(s: &mut Session, c: &str, o: &Value) -> Result<u64, String> {
+    let wall = element_id(c, &s.model, o.get("wall").unwrap_or(&Value::Null))?;
+    let door = match o.get("kind").and_then(Value::as_str) {
+        Some("door") => true,
+        Some("window") => false,
+        _ => return Err(bad(c, format!("an opening's `kind` is door or window, got {o}"))),
+    };
+    let size = |k: &str, lo: f64| -> Result<f64, String> {
+        o.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (lo..=MAX_COORD).contains(v))
+            .ok_or_else(|| bad(c, format!("an opening's `{k}` is mm, {lo} at least, got {o}")))
+    };
+    let (offset, width, height) =
+        (size("offset", 0.0)?, (size("width", 50.0)? / 10.0).round() * 10.0, (size("height", 50.0)? / 10.0).round() * 10.0);
+    let sill = if door { 0.0 } else { size("sill", 0.0)? };
+    let types = if door { &s.model.types.door } else { &s.model.types.window };
+    let near = types
+        .iter()
+        .filter(|(_, t)| (t.width - width).abs() <= 20.0 && (t.height - height).abs() <= 20.0)
+        .min_by(|a, b| {
+            ((a.1.width - width).abs() + (a.1.height - height).abs()).total_cmp(&((b.1.width - width).abs() + (b.1.height - height).abs()))
+        })
+        .map(|(n, _)| n.clone());
+    let category = if door { "door" } else { "window" };
+    let name = match near {
+        Some(n) => n,
+        None => {
+            let word = s.model.language.word(if door { "Door" } else { "Window" }).to_string();
+            let name = format!("{word} {width:.0} x {height:.0}");
+            edit_type(s, &json!({"category": category, "name": name, "width": width, "height": height, "sill": sill}))?;
+            name
+        }
+    };
+    let mut q = json!({"wall": wall, "offset": offset, "type": name});
+    if !door {
+        q["sill"] = json!(sill);
+    }
+    let r = if door { self::door(s, &q)? } else { self::window(s, &q)? };
+    r["id"].as_u64().ok_or_else(|| bad(c, "the opening was not made"))
+}
+
 /// How far the model stands from a scan: `scan_deviation`.
 fn scan_deviation(s: &mut Session, p: &Value) -> R {
     let c = "scan_deviation";
@@ -12855,6 +13010,16 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
             };
             made.push(scan_column(s, at, (width, depth), angle, round, level_id, height)?);
         }
+    }
+    match p.get("openings") {
+        v if absent(v) => {}
+        Some(Value::Array(v)) if v.len() <= 10_000 => {
+            for o in v {
+                made.push(scan_opening(s, c, o)?);
+            }
+        }
+        Some(v) => return Err(bad(c, format!("`openings` is a list of openings as scan_openings gives them, at most 10000, got {v}"))),
+        None => {}
     }
     if flag_or(c, p, "existing", true)? {
         scan_existing(s, &made)?;

@@ -231,10 +231,27 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **On the test projects.** The first: 5,700 cells, 4,600 ground, 110 under roofs, 1,280 points over 1,540 m², the street
     rising past the block. The second: 7,300 cells, 3,000 ground, 230 under roofs and 4,100 over the ground (cars, the hall's
     parked vans, trees), 920 points over 1,920 m², in about two seconds.
-- **`scan_openings {cloud, walls?, apply?}`.**
-  - Rasters each wall's face from the points near it and finds gaps.
-  - A gap that reaches the floor becomes a door; one with a sill becomes a window.
-  - Each gets the nearest existing door or window type by width and height.
+- <a id="openings"></a>**`scan_openings {cloud, level?, walls?, spacing?, apply?, existing?}`.** The doors and windows a
+  scan shows in the model's walls (`scan_model/openings.rs`): after the walls are built, whether found or drawn by hand.
+  - Each straight wall's points (30 mm apart), within 80 mm of either face (`NEAR`), rastered over its face in 100 mm cells
+    (`CELL`), each face's count apart. A face is seen where 30% of its cells hold points (`SEEN`); a cell is solid where a
+    face seen holds a fifth of its usual cell (`SOLID`).
+  - **A run of solid cells one cell thin** (`THIN`: a transom, a mullion, a blind's slat) stands in an opening, not round it,
+    so the gaps either side are one.
+  - **A gap** clear of the wall's ends and top, filling 75% of its box (`FILL`), 450 mm wide and tall at least (`LEAST`, 6 m
+    at most). Its edges are in the ring of cells round it, at the dense front of the points there (a share of 15% within 30
+    mm, `FRONT`): the reveals and the faces, not the glass, a frame or a blind inside it, which are sparse.
+  - **A door** where it reaches the floor (150 mm, `FLOOR`) and is 1700 mm tall at least (`DOOR`; lower, it is what stood
+    before the wall); **a window** otherwise, its sill over the wall's base.
+  - **Less sure** with one face seen (something standing before the wall looks the same), a gap filling under 90% of its
+    box, one wider than 2.5 m (`WIDE`: a passage, or what the scan didn't reach), a door reaching the wall's top.
+  - Where a door or a window stands already, a gap is left out, so it runs again after a review without finding them twice.
+  - **Building them.** `apply` (true, or the keys), or `scan_accept {openings}` with the review's: each a `door` or a `window`
+    in its wall at its offset, of a type of its category within 20 mm of its size, else a new one (`Door 900 x 2100`), its
+    sill the window's own, existing as the rest.
+  - **On the first test project**, over the 234 walls found and built: 55 in a second (18 doors, 37 windows, 48 sure). The
+    rooms' doors come out 760 to 820 by 1960 to 1990, the facade's windows 640 to 750 by 1470 to 1530; the doubtful are
+    wide gaps at the ground floor and walls seen from one side.
 - <a id="deviation"></a>**`scan_deviation {cloud, spacing?, reach?, sample?}`.** How far the model stands from the scan
   (`scan_model/deviation.rs`): the check after modelling, by these commands or by hand, and the measure the finders are
   tuned by.
@@ -319,7 +336,7 @@ agent can drive the same flow.
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
 - **The scan** placed in the project, picked at the top, and five steps: **1 Storeys**, **2 Walls** (on a level picked),
-  **3 Roofs** and **4 Terrain** (both over the whole scan), and **5 Check**.
+  **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built) and **6 Check**.
 - **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
   which runs `scan_levels`, `scan_walls`, `scan_roofs` or `scan_terrain` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
@@ -338,6 +355,10 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
 - **The ground** is one row: its survey points, area and lowest and highest, and the cells left out under roofs and over the
   ground; every plan draws its outline and its points as dots, the 3D view its points where they are and its outline at the
   lowest. **Create Terrain** builds the toposolid with `scan_accept {terrain}`.
+- **Openings** (Find Doors and Windows, `scan_openings`) lists each door or window with its size, sill, wall and confidence,
+  least sure first, kept or dropped as the rest; every plan draws those in its level's walls as bars across the wall as wide
+  as they are, the 3D view each as the rectangle it would cut; picking a row centres on it. **Create N Doors and Windows**
+  builds the kept with `scan_accept {openings}`.
 - **Check** (Check Against the Scan, `scan_deviation`) says how much of the scan has the model near, its middle distance and
   the share in each band, and lists the elements off (most off first, how far, in front of the scan or behind it) and then
   the places the model lacks (the ground last). Its points are drawn coloured by distance: green within 10 mm, yellow 20,

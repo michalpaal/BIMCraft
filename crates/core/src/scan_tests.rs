@@ -949,6 +949,94 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
 }
 
 #[test]
+fn scan_openings_finds_a_door_and_a_window_in_a_wall_builds_them_of_types_their_size_and_leaves_them_out_once_built() {
+    // A 300 mm wall 6 m long, both faces scanned but where a door (1.0 to 1.9 m, to 2.1 m up) and a window (3.0 to 4.5 m,
+    // 0.9 to 2.4 m up) are; their reveals across it.
+    let holes = [((1000.0, 1900.0), (-50.0, 2100.0)), ((3000.0, 4500.0), (900.0, 2400.0))];
+    let mut pts = Vec::new();
+    for i in 0..=300 {
+        for j in 0..=140 {
+            let (u, v) = (f64::from(i) * 20.0, f64::from(j) * 20.0);
+            if holes.iter().any(|((a, b), (c, d))| u > *a && u < *b && v > *c && v < *d) {
+                continue;
+            }
+            pts.push([u / 1000.0, 0.15, v / 1000.0]);
+            pts.push([u / 1000.0, -0.15, v / 1000.0]);
+        }
+    }
+    for ((a, b), (c, d)) in holes {
+        for k in 0..=15 {
+            let y = (-150.0 + f64::from(k) * 20.0) / 1000.0;
+            let mut v = c.max(0.0);
+            while v <= d {
+                pts.push([a / 1000.0, y, v / 1000.0]);
+                pts.push([b / 1000.0, y, v / 1000.0]);
+                v += 20.0;
+            }
+            let mut u = a;
+            while u <= b {
+                if c > 0.0 {
+                    pts.push([u / 1000.0, y, c / 1000.0]);
+                }
+                pts.push([u / 1000.0, y, d / 1000.0]);
+                u += 20.0;
+            }
+        }
+    }
+    let text: String = pts.iter().map(|q| format!("{:.3} {:.3} {:.3}\n", q[0], q[1], q[2])).collect();
+    let dir = std::env::temp_dir().join(format!("bimcraft-scan-openings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wall.xyz");
+    std::fs::write(&path, text).unwrap();
+    let mut s = Session::new();
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let r = run(&mut s, "scan_accept", json!({"walls": [{"from": [0, 0], "to": [6000, 0], "thickness": 300}], "height": 2800}));
+    let wall = r["made"][0].as_u64().unwrap();
+    let found = run(&mut s, "scan_openings", json!({"cloud": id, "spacing": 20}));
+    assert_eq!(found["walls"], json!(1), "{found}");
+    let list = found["openings"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{found}");
+    let door = list.iter().find(|o| o["kind"] == json!("door")).unwrap();
+    let window = list.iter().find(|o| o["kind"] == json!("window")).unwrap();
+    assert_eq!(door["wall"], json!(wall));
+    assert!((door["width"].as_f64().unwrap() - 900.0).abs() <= 25.0 && (door["offset"].as_f64().unwrap() - 1450.0).abs() <= 15.0, "{door}");
+    assert!((window["sill"].as_f64().unwrap() - 900.0).abs() <= 25.0, "{window}");
+    assert!(
+        s.model.elements.values().all(|e| !matches!(e, crate::model::Element::Door(_) | crate::model::Element::Window(_))),
+        "nothing built yet"
+    );
+    // Built: a door and a window of types their size, in the wall, existing.
+    let made = run(&mut s, "scan_openings", json!({"cloud": id, "spacing": 20, "apply": true}));
+    let ids: Vec<u64> = made["made"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 2, "{made}");
+    let (mut doors, mut windows) = (0, 0);
+    for i in &ids {
+        match s.model.elements.get(*i) {
+            Some(crate::model::Element::Door(o)) => {
+                doors += 1;
+                let t = &s.model.types.door[&o.type_name];
+                assert!((t.width - 900.0).abs() <= 25.0 && (t.height - 2100.0).abs() <= 25.0, "{} {t:?}", o.type_name);
+            }
+            Some(crate::model::Element::Window(o)) => {
+                windows += 1;
+                assert!((o.sill - 900.0).abs() <= 25.0, "{o:?}");
+                assert!(o.type_name.starts_with("Window "), "{}", o.type_name);
+            }
+            e => panic!("{e:?}"),
+        }
+    }
+    assert_eq!((doors, windows), (1, 1));
+    // Once they stand there, nothing more is found.
+    let again = run(&mut s, "scan_openings", json!({"cloud": id, "spacing": 20}));
+    assert_eq!(again["openings"], json!([]), "{again}");
+    // A review's, built by scan_accept: undo, then accept the door alone.
+    s.execute("undo", &json!({})).unwrap();
+    let r = run(&mut s, "scan_accept", json!({"openings": [door]}));
+    assert_eq!(r["made"].as_array().unwrap().len(), 1, "{r}");
+    assert!(matches!(s.model.elements.get(r["made"][0].as_u64().unwrap()), Some(crate::model::Element::Door(_))));
+}
+
+#[test]
 fn scan_deviation_says_a_wall_built_40_mm_off_its_scan_is_off_and_where_the_model_lacks_what_the_scan_shows() {
     // A 300 mm wall's two faces, and a fence 10 m off that nothing models.
     let f = vec![

@@ -416,7 +416,7 @@ fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and
     h.run();
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
-    press(&mut h, "5 Check");
+    press(&mut h, "6 Check");
     press(&mut h, "Check Against the Scan");
     wait(&mut h);
     let d = h.state().scan_to_model.as_ref().unwrap();
@@ -433,4 +433,43 @@ fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and
     h.get_by_label_contains(&format!("Wall {south}")).click();
     h.run();
     assert_eq!(h.state().selection, vec![south]);
+}
+
+#[test]
+fn scan_to_model_finds_a_door_in_a_wall_built_draws_it_and_builds_it_when_kept() {
+    let mut h = app("");
+    // The room, a door 900 wide and 2.1 m tall through its south wall, both faces.
+    let text = std::fs::read_to_string(room()).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| {
+            let v: Vec<f64> = l.split(' ').filter_map(|x| x.parse().ok()).collect();
+            let south = |y: f64| y.abs() < 1e-6 || (y + 0.2).abs() < 1e-6;
+            !matches!(v.as_slice(), [x, y, z] if *x > 2.0 && *x < 2.9 && *z < 2.1 && south(*y))
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let path = room().with_file_name("door.xyz");
+    write_whole(&path, &kept);
+    let r = h.state_mut().session.execute("point_cloud", &json!({"path": path, "origin": "file"})).unwrap();
+    assert!(r["id"].as_u64().is_some(), "{r}");
+    h.state_mut()
+        .session
+        .execute("scan_accept", &json!({"walls": [{"from": [-200, -100], "to": [6200, -100], "thickness": 200}], "height": 2700}))
+        .unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "5 Openings");
+    press(&mut h, "Find Doors and Windows");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.openings.len(), 1, "{:?} {:?}", d.openings, d.message);
+    let o = &d.openings[0];
+    assert!(o.door && (o.width - 900.0).abs() <= 60.0 && (o.height - 2100.0).abs() <= 60.0, "{o:?}");
+    press(&mut h, "Accept (A)");
+    press(&mut h, "Create 1 Doors and Windows");
+    let doors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Door(_))).count();
+    assert_eq!(doors, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+    assert_eq!(h.state().scan_to_model.as_ref().unwrap().openings[0].choice, Choice::Made);
 }
