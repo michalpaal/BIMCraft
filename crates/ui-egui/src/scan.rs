@@ -358,6 +358,20 @@ pub(crate) struct ScanJob {
     since: Instant,
 }
 
+/// Model the Whole Building: the steps still to run, each found on a thread of its own and its sure proposals built before
+/// the next; the walls level by level, once the storeys are.
+pub(crate) struct Auto {
+    pub(crate) queue: std::collections::VecDeque<(Step, Option<Id>)>,
+    pub(crate) made: usize,
+    pub(crate) since: Instant,
+    /// A step's proposals came in: build the sure, go on.
+    pub(crate) ready: bool,
+    /// The step that came in failed: nothing of it to build.
+    pub(crate) failed: bool,
+    /// What the steps that failed said.
+    pub(crate) errors: Vec<String>,
+}
+
 /// The Scan to Model window's state.
 pub(crate) struct ScanToModel {
     pub(crate) cloud: Option<Id>,
@@ -384,6 +398,8 @@ pub(crate) struct ScanToModel {
     pub(crate) replace_levels: bool,
     /// Create Roofs attaches the tops of the walls that reach up to them (on by default).
     pub(crate) attach_walls: bool,
+    /// Model the Whole Building, while it runs.
+    pub(crate) auto: Option<Auto>,
 }
 
 impl ScanToModel {
@@ -409,6 +425,7 @@ impl ScanToModel {
             message: None,
             replace_levels: false,
             attach_walls: true,
+            auto: None,
         }
     }
 
@@ -810,14 +827,92 @@ impl BimApp {
                 }
             },
             Err(e) => {
-                let e = if e.ends_with(CANCELLED) { t("Cancelled.").to_string() } else { e };
-                d.message = Some((e, true));
+                let cancelled = e.ends_with(CANCELLED);
+                let e = if cancelled { t("Cancelled.").to_string() } else { e };
+                d.message = Some((e.clone(), true));
+                match &mut d.auto {
+                    Some(_) if cancelled => d.auto = None,
+                    Some(a) => {
+                        a.errors.push(e);
+                        a.failed = true;
+                        a.ready = true;
+                    }
+                    None => {}
+                }
+                return;
             }
+        }
+        if let Some(a) = &mut d.auto {
+            a.ready = true;
         }
     }
 
-    /// Builds what was kept of the step shown: one `scan_accept`, one undo step.
-    pub(crate) fn scan_create(&mut self, d: &mut ScanToModel) {
+    /// Model the Whole Building: starts with the storeys.
+    pub(crate) fn scan_auto_start(&mut self, d: &mut ScanToModel) {
+        let queue = [Step::Storeys, Step::Roofs, Step::Floors, Step::Openings, Step::Terrain, Step::Check].map(|s| (s, None)).into();
+        d.auto = Some(Auto { queue, made: 0, since: Instant::now(), ready: false, failed: false, errors: Vec::new() });
+        self.scan_auto_next(d);
+    }
+
+    /// Model the Whole Building: the step whose proposals came in has its sure built, and the next starts.
+    fn scan_auto_step(&mut self, d: &mut ScanToModel) {
+        let Some(a) = &mut d.auto else { return };
+        a.ready = false;
+        let failed = std::mem::take(&mut a.failed);
+        if d.step != Step::Check && !failed {
+            d.accept_sure();
+            if d.choices().contains(&Choice::Accept) {
+                let made = self.scan_create(d);
+                if let Some(a) = &mut d.auto {
+                    a.made += made;
+                }
+                if let (Some((e, true)), Some(a)) = (&d.message, &mut d.auto) {
+                    a.errors.push(e.clone());
+                }
+            }
+        }
+        // Once the storeys stand, the walls of each level, lowest first, before the roofs.
+        if d.step == Step::Storeys {
+            let mut levels: Vec<(Id, f64)> = self.session.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).collect();
+            levels.sort_by(|a, b| b.1.total_cmp(&a.1));
+            if let Some(a) = &mut d.auto {
+                for (level, _) in levels {
+                    a.queue.push_front((Step::Walls, Some(level)));
+                }
+            }
+        }
+        self.scan_auto_next(d);
+    }
+
+    /// Model the Whole Building: the next step found, or, all done, what was made said.
+    fn scan_auto_next(&mut self, d: &mut ScanToModel) {
+        let Some((step, level)) = d.auto.as_mut().and_then(|a| a.queue.pop_front()) else {
+            if let Some(a) = d.auto.take() {
+                let mut text = tf(
+                    "Whole building: {} made in {} s. What it was less sure of is left open in each step.",
+                    &[&a.made.to_string(), &a.since.elapsed().as_secs().to_string()],
+                );
+                for e in &a.errors {
+                    text.push(' ');
+                    text.push_str(e);
+                }
+                d.message = Some((text, false));
+            }
+            return;
+        };
+        d.step = step;
+        d.current = None;
+        if level.is_some() {
+            d.level = level;
+        }
+        self.scan_find(d, step);
+        if d.job.is_none() {
+            d.auto = None;
+        }
+    }
+
+    /// Builds what was kept of the step shown: one `scan_accept`, one undo step. How many it made.
+    pub(crate) fn scan_create(&mut self, d: &mut ScanToModel) -> usize {
         let params = match d.step {
             Step::Storeys => {
                 let levels: Vec<f64> = d.storeys.iter().filter(|s| s.choice == Choice::Accept).map(|s| s.elevation).collect();
@@ -841,7 +936,7 @@ impl BimApp {
             }
             Step::Terrain => match d.terrain.iter().find(|r| r.choice == Choice::Accept) {
                 Some(r) => json!({"terrain": r.proposal}),
-                None => return,
+                None => return 0,
             },
             Step::Openings => {
                 let kept: Vec<&Value> = d.openings.iter().filter(|o| o.choice == Choice::Accept).map(|o| &o.proposal).collect();
@@ -851,7 +946,7 @@ impl BimApp {
                 let kept: Vec<&Value> = d.floors.iter().filter(|o| o.choice == Choice::Accept).map(|o| &o.proposal).collect();
                 json!({"floors": kept})
             }
-            Step::Check => return,
+            Step::Check => return 0,
         };
         match self.exec("scan_accept", &params) {
             Ok(r) => {
@@ -888,8 +983,12 @@ impl BimApp {
                     text.push_str(&tf("{} walls attached to them.", &[&attached.len().to_string()]));
                 }
                 d.message = Some((text, false));
+                made
             }
-            Err(e) => d.message = Some((e, true)),
+            Err(e) => {
+                d.message = Some((e, true));
+                0
+            }
         }
     }
 
@@ -999,6 +1098,10 @@ impl BimApp {
     pub(crate) fn scan_to_model_window(&mut self, ctx: &Context) {
         let Some(mut d) = self.scan_to_model.take() else { return };
         self.scan_poll(ctx, &mut d);
+        if d.auto.as_ref().is_some_and(|a| a.ready) {
+            self.scan_auto_step(&mut d);
+        }
+        let mut whole = false;
         let mut open = true;
         let mut create = false;
         let mut find = None;
@@ -1020,6 +1123,19 @@ impl BimApp {
                             ui.selectable_value(&mut d.cloud, Some(*id), name);
                         }
                     });
+                });
+                ui.horizontal(|ui| {
+                    let running = d.auto.is_some();
+                    if ui
+                        .add_enabled(d.cloud.is_some() && d.job.is_none() && !running, egui::Button::new(t("Model the Whole Building")))
+                        .on_hover_text(t("Runs every step in turn, builds what each is sure of (80% or more) and leaves the rest open for you to review; then checks the model against the scan."))
+                        .clicked()
+                    {
+                        whole = true;
+                    }
+                    if running {
+                        ui.label(RichText::new(t("Modelling the whole building…")).color(pal().muted));
+                    }
                 });
                 ui.horizontal(|ui| {
                     for (step, label) in [
@@ -1403,6 +1519,9 @@ impl BimApp {
         if let Some(step) = find {
             self.scan_find(&mut d, step);
         }
+        if whole {
+            self.scan_auto_start(&mut d);
+        }
         if create {
             self.scan_create(&mut d);
         }
@@ -1420,6 +1539,9 @@ impl BimApp {
         }
         if show && d.step == Step::Floors {
             self.scan_show_floor(&d);
+        }
+        if d.auto.is_some() && d.job.is_none() {
+            ctx.request_repaint();
         }
         if open {
             self.scan_to_model = Some(d);

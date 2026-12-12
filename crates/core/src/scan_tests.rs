@@ -949,6 +949,32 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
 }
 
 #[test]
+fn scan_building_models_the_flat_in_one_step_its_storeys_walls_roof_floors_window_and_door_and_one_undo_takes_it_back() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "building", 25.0, false);
+    let before = s.model.elements.len();
+    let r = run(&mut s, "scan_building", json!({"cloud": id, "sure": 0.0}));
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let count = |f: &dyn Fn(&crate::model::Element) -> bool| s.model.elements.values().filter(|e| f(e)).count();
+    use crate::model::Element as E;
+    assert!(count(&|e| matches!(e, E::Level(_))) >= 2, "{r}");
+    assert!(count(&|e| matches!(e, E::Wall(_))) >= 8, "the outer walls on both storeys, and the partitions: {r}");
+    assert!(count(&|e| matches!(e, E::Roof(_))) >= 1, "{r}");
+    assert!(count(&|e| matches!(e, E::Floor(_))) >= 1, "{r}");
+    assert!(count(&|e| matches!(e, E::Window(_))) >= 1 && count(&|e| matches!(e, E::Door(_))) >= 1, "{r}");
+    assert!(count(&|e| matches!(e, E::Toposolid(_))) == 1, "{r}");
+    let coverage = r["deviation"]["coverage"].as_f64().unwrap();
+    assert!(coverage > 0.8, "the model stands near most of the scan: {}", r["deviation"]);
+    // One step.
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.model.elements.len(), before);
+    // Only the sure built, the rest left for a review.
+    let r = run(&mut s, "scan_building", json!({"cloud": id, "sure": 1.0, "terrain": false}));
+    let left = r["left"]["walls"].as_array().unwrap();
+    assert!(left.iter().all(|w| w["confidence"].as_f64().unwrap() < 1.0 && w["level"].as_u64().is_some()), "{r}");
+}
+
+#[test]
 fn scan_floors_proposes_the_floor_the_walls_close_in_where_the_scan_shows_one_and_none_where_a_floor_stands() {
     // A room 8 by 5 m inside 300 mm walls, its floor at 0 seen; the street outside seen too, at the same height.
     let f = vec![level(0.0, 0.0, 8000.0, 5000.0, 0.0), level(-6000.0, -6000.0, 14_000.0, -500.0, 0.0)];

@@ -501,3 +501,31 @@ fn scan_to_model_finds_the_floor_the_walls_close_in_and_builds_it_when_kept() {
     let floors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Floor(_))).count();
     assert_eq!(floors, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
 }
+
+#[test]
+fn model_the_whole_building_runs_every_step_builds_the_sure_and_checks_the_model_at_the_end() {
+    let mut h = app("");
+    let r = h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    assert!(r["id"].as_u64().is_some(), "{r}");
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    h.get_by_label("Model the Whole Building").click();
+    // It repaints while it runs: frames one at a time.
+    for _ in 0..1200 {
+        h.step();
+        if h.state().scan_to_model.as_ref().is_some_and(|d| d.auto.is_none() && d.job.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert!(d.auto.is_none(), "still running");
+    let (text, _) = d.message.clone().unwrap();
+    assert!(text.starts_with("Whole building:"), "{text}");
+    assert_eq!(walls(&h), 4, "{text}");
+    let floors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Floor(_))).count();
+    assert_eq!(floors, 1, "{text}");
+    assert_eq!(d.step, crate::scan::Step::Check);
+    assert!(d.check.as_ref().is_some_and(|c| c.coverage > 0.5), "{:?}", d.check.as_ref().map(|c| c.coverage));
+}

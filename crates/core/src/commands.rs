@@ -552,6 +552,22 @@ pub static ALL: &[Command] = &[
         scan_terrain,
     ),
     edit(
+        "scan_building",
+        ui_msg!("Scan Whole Building"),
+        &[],
+        "{cloud, sure?, terrain?, existing?} models a whole building from a scan (`cloud`, the point cloud's id) in one step, \
+         building what each finder is `sure` of (a confidence of 0.8 or more by default, 0 to 1) and leaving the rest for a \
+         review: the storeys (scan_levels); on each level, lowest first, its walls and columns (scan_walls), as tall as its \
+         storey; the roofs (scan_roofs, the walls under them attached); the floors (scan_floors); the doors and windows \
+         (scan_openings); the ground (scan_terrain, unless `terrain` is false); each built as scan_accept builds a review's, \
+         existing (`existing`, true by default). Then it measures the model against the scan (scan_deviation). Replies, for \
+         each step, how many it found and `made` (for walls, each level's), `left`: the proposals it was less sure of, as \
+         their finders reply them, by step (`levels`, `walls` with each one's `level`, `columns`, `roofs`, `floors`, \
+         `openings`), which scan_accept builds after a review; and `deviation` ({coverage, median, bands, off}). A step that \
+         fails is said in `errors` and the rest go on",
+        scan_building,
+    ),
+    edit(
         "scan_floors",
         ui_msg!("Scan Floors"),
         &[],
@@ -12514,6 +12530,119 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     };
     let r = column(s, &json!({"at": at, "type": name, "angle": angle, "level": level, "height": height}))?;
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
+}
+
+/// A whole building modelled from a scan in one step: `scan_building`.
+fn scan_building(s: &mut Session, p: &Value) -> R {
+    let c = "scan_building";
+    let cloud = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    if !matches!(s.model.elements.get(cloud), Some(Element::PointCloud(_))) {
+        return Err(bad(c, format!("{cloud} is no point cloud: `cloud` is the id of a placed scan")));
+    }
+    let sure = within(c, p, "sure", 0.8, 0.0, 1.0)?;
+    let terrain = flag_or(c, p, "terrain", true)?;
+    let existing = flag_or(c, p, "existing", true)?;
+    let is_sure = |v: &Value| v.get("confidence").and_then(Value::as_f64).is_some_and(|x| x >= sure);
+    let split = |list: &Value| -> (Vec<Value>, Vec<Value>) { list.as_array().into_iter().flatten().cloned().partition(|v| is_sure(v)) };
+    let count = |r: &Value| r["made"].as_array().map_or(0, Vec::len);
+    let mut out = json!({"left": {}, "errors": []});
+    let mut errors: Vec<String> = Vec::new();
+    // The storeys.
+    match scan_levels(s, &json!({"cloud": cloud})) {
+        Ok(r) => {
+            let (kept, left) = split(&r["storeys"]);
+            let new: Vec<f64> = kept.iter().filter(|v| absent(v.get("level"))).filter_map(|v| v["elevation"].as_f64()).collect();
+            let made = if new.is_empty() { 0 } else { count(&scan_accept(s, &json!({"levels": new, "existing": existing}))?) };
+            out["levels"] = json!({"found": kept.len() + left.len(), "made": made});
+            out["left"]["levels"] = json!(left);
+        }
+        Err(e) => errors.push(e),
+    }
+    // Each level's walls and columns, lowest first, as tall as its storey.
+    let mut levels: Vec<(Id, f64)> = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).collect();
+    levels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (mut walls, mut left_walls, mut left_columns) = (Vec::new(), Vec::new(), Vec::new());
+    for (level, _) in &levels {
+        let r = match scan_walls(s, &json!({"cloud": cloud, "level": level})) {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
+        let (kept, left) = split(&r["walls"]);
+        let (columns, left_c) = split(&r["columns"]);
+        let height = (r["top"].as_f64().unwrap_or(0.0) - r["base"].as_f64().unwrap_or(0.0)).max(100.0);
+        let with_level = |v: Vec<Value>| -> Vec<Value> {
+            v.into_iter()
+                .map(|mut w| {
+                    w["level"] = json!(level);
+                    w["height"] = json!(height);
+                    w
+                })
+                .collect()
+        };
+        left_walls.extend(with_level(left));
+        left_columns.extend(with_level(left_c));
+        let mut made = 0;
+        if !kept.is_empty() || !columns.is_empty() {
+            let walls: Vec<Value> = kept.iter().map(|w| json!({"from": w["from"], "to": w["to"], "thickness": w["thickness"]})).collect();
+            let columns: Vec<Value> = columns
+                .iter()
+                .map(|k| json!({"at": k["at"], "width": k["width"], "depth": k["depth"], "angle": k["angle"], "round": k["round"]}))
+                .collect();
+            let q = json!({"walls": walls, "columns": columns, "level": level, "height": height, "existing": existing});
+            made = count(&scan_accept(s, &q)?);
+        }
+        walls.push(json!({"level": level, "found": r["walls"].as_array().map_or(0, Vec::len), "made": made}));
+    }
+    out["walls"] = json!(walls);
+    out["left"]["walls"] = json!(left_walls);
+    out["left"]["columns"] = json!(left_columns);
+    // The roofs, the walls under them attached; then the floors, the openings and the ground.
+    let steps: [(&str, &str, Value); 3] = [
+        ("roofs", "roofs", json!({"cloud": cloud})),
+        ("floors", "floors", json!({"cloud": cloud})),
+        ("openings", "openings", json!({"cloud": cloud})),
+    ];
+    for (step, key, q) in steps {
+        let found = match step {
+            "roofs" => scan_roofs(s, &q),
+            "floors" => scan_floors(s, &q),
+            _ => scan_openings(s, &q),
+        };
+        match found {
+            Ok(r) => {
+                let (kept, left) = split(&r[key]);
+                let mut entry = json!({"found": kept.len() + left.len(), "made": 0});
+                if !kept.is_empty() {
+                    let a = scan_accept(s, &json!({key: kept, "existing": existing}))?;
+                    entry["made"] = json!(count(&a));
+                    if let Some(attached) = a.get("attached") {
+                        entry["attached"] = json!(attached.as_array().map_or(0, Vec::len));
+                    }
+                }
+                out[step] = entry;
+                out["left"][step] = json!(left);
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    if terrain {
+        match scan_terrain(s, &json!({"cloud": cloud})) {
+            Ok(r) => {
+                let made = count(&scan_accept(s, &json!({"terrain": r["terrain"], "existing": existing}))?);
+                out["terrain"] = json!({"points": r["terrain"]["points"].as_array().map_or(0, Vec::len), "made": made});
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    match scan_deviation(s, &json!({"cloud": cloud, "sample": 0})) {
+        Ok(d) => out["deviation"] = json!({"coverage": d["coverage"], "median": d["median"], "bands": d["bands"], "off": d["off"]}),
+        Err(e) => errors.push(e),
+    }
+    out["errors"] = json!(errors);
+    Ok(out)
 }
 
 /// The floors a scan shows on the levels walls stand on: `scan_floors`.

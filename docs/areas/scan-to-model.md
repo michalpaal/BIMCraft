@@ -271,6 +271,15 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **On the first test project**, over the 234 walls found and built: 55 in a second (18 doors, 37 windows, 48 sure). The
     rooms' doors come out 760 to 820 by 1960 to 1990, the facade's windows 640 to 750 by 1470 to 1530; the doubtful are
     wide gaps at the ground floor and walls seen from one side.
+- <a id="building"></a>**`scan_building {cloud, sure?, terrain?, existing?}`.** A whole building in one step, one undo: the
+  storeys, each level's walls and columns (lowest first, as tall as its storey), the roofs (the walls under them attached),
+  the floors, the doors and windows and the ground, each finder's proposals of `sure` confidence (0.8) built as `scan_accept`
+  builds a review's, then the model measured against the scan. What it was less sure of comes back in `left` by step, as
+  the finders reply it (a wall with its `level` and `height`), for a review to build with `scan_accept`; a step that fails is
+  said in `errors` and the rest go on.
+  - **On the first test project**, from the project with its scan alone: in 18 s, 2 levels, 129 walls on four levels (109
+    less sure left), 4 roofs with 31 walls attached, 3 floors, 25 doors and windows (9 left), and the ground; the model
+    stands within 300 mm of 66% of the scan, the median 20 mm.
 - <a id="deviation"></a>**`scan_deviation {cloud, spacing?, reach?, sample?}`.** How far the model stands from the scan
   (`scan_model/deviation.rs`): the check after modelling, by these commands or by hand, and the measure the finders are
   tuned by.
@@ -354,6 +363,10 @@ agent can drive the same flow.
 
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
+- **Model the Whole Building**, a button over the steps, runs them in turn, each found on a thread of its own as its Find
+  button would: the storeys, then each level's walls lowest first, the roofs, the floors, the doors and windows and the
+  ground, building what each is sure of (Shift+A, then Create) before the next, and at the end the Check. What it was less
+  sure of stays open in its step for review; a step that fails is said at the end and the rest go on; Cancel stops it.
 - **The scan** placed in the project, picked at the top, and five steps: **1 Storeys**, **2 Walls** (on a level picked),
   **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built), **6 Floors** and **7 Check**.
 - **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
