@@ -1046,9 +1046,8 @@ fn scan_openings_finds_a_door_and_a_window_in_a_wall_builds_them_of_types_their_
         }
     }
     let text: String = pts.iter().map(|q| format!("{:.3} {:.3} {:.3}\n", q[0], q[1], q[2])).collect();
-    let dir = std::env::temp_dir().join(format!("bimcraft-scan-openings-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("wall.xyz");
+    // Its own folder, as `folder` names them, so another test's sweep keeps it.
+    let path = folder("openings").join("wall.xyz");
     std::fs::write(&path, text).unwrap();
     let mut s = Session::new();
     let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
@@ -1329,4 +1328,95 @@ fn scan_accept_numbers_the_levels_lowest_first_or_replaces_those_nothing_stands_
     run(&mut s, "undo", json!({}));
     assert_eq!(level_names(&s).len(), 2);
     assert!(s.execute("scan_accept", &json!({"levels": [0.0], "replace_levels": "yes"})).is_err());
+}
+
+#[test]
+fn scan_snap_puts_a_wall_drawn_off_and_too_thin_on_the_faces_its_scan_shows_and_one_undo_takes_it_back() {
+    // A 250 mm wall on y 0, 6 m long, 3 m high.
+    let f = vec![wall(0.0, -125.0, 6000.0, -125.0, 0.0, 3000.0), wall(0.0, 125.0, 6000.0, 125.0, 0.0, 3000.0)];
+    let mut s = Session::new();
+    let path = xyz("snap", "wall.xyz", &points(&f, 20.0));
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    // Drawn by hand 60 mm north of it, 200 thick.
+    let r = run(&mut s, "scan_accept", json!({"walls": [{"from": [0, 60], "to": [6000, 60], "thickness": 200}], "height": 3000}));
+    let wall_id = r["made"][0].as_u64().unwrap();
+    // A wall joined to its west end, which the scan shows nothing of.
+    let side = run(&mut s, "scan_accept", json!({"walls": [{"from": [0, 60], "to": [0, 4000], "thickness": 200}], "height": 3000}))["made"]
+        [0]
+    .as_u64()
+    .unwrap();
+    let centre = |s: &Session| match s.model.elements.get(wall_id) {
+        Some(crate::model::Element::Wall(w)) => (w.start, w.end, s.model.thickness(w)),
+        _ => panic!("no wall"),
+    };
+    // Proposed, not moved.
+    let r = run(&mut s, "scan_snap", json!({"cloud": id, "ids": [wall_id], "apply": false}));
+    let w = &r["walls"][0];
+    assert!((w["move"].as_f64().unwrap() + 60.0).abs() < 3.0, "{r}");
+    assert_eq!(w["thickness"], json!(250.0), "{r}");
+    assert_eq!(w["seen"], json!(["exterior", "interior"]), "{r}");
+    assert!(w["end"][1].as_f64().unwrap().abs() < 3.0, "{r}");
+    assert!((centre(&s).0.1 - 60.0).abs() < 1e-6);
+    // Moved and as thick as the scan shows it.
+    let undo_before = s.undo_len();
+    let r = run(&mut s, "scan_snap", json!({"cloud": id, "ids": [wall_id]}));
+    assert_eq!(r["applied"], json!(true), "{r}");
+    let (a, b, t) = centre(&s);
+    assert!(a.1.abs() < 3.0 && b.1.abs() < 3.0 && (a.0).abs() < 1e-6 && (b.0 - 6000.0).abs() < 1e-6, "{a:?} {b:?}");
+    assert!((t - 250.0).abs() < 1e-6, "{t}");
+    // The corner kept: the wall joined to it reaches it where it stands now.
+    match s.model.elements.get(side) {
+        Some(crate::model::Element::Wall(w)) => assert!(w.start.1.abs() < 3.0, "{:?}", w.start),
+        _ => panic!("no side wall"),
+    }
+    // Where it stands now, it fits: nothing changes.
+    let r = run(&mut s, "scan_snap", json!({"cloud": id, "ids": [wall_id]}));
+    assert_eq!(r["walls"][0]["changed"], json!(false), "{r}");
+    assert_eq!(s.undo_len(), undo_before + 1);
+    run(&mut s, "undo", json!({}));
+    assert!((centre(&s).0.1 - 60.0).abs() < 1e-6 && (centre(&s).2 - 200.0).abs() < 1e-6);
+    // What is no wall, or stands where the scan shows nothing, is skipped.
+    let r = run(&mut s, "scan_snap", json!({"cloud": id, "ids": [id]}));
+    assert_eq!(r["skipped"][0]["why"], json!("no wall"), "{r}");
+    let far =
+        run(&mut s, "scan_accept", json!({"walls": [{"from": [0, 9000], "to": [6000, 9000], "thickness": 200}], "height": 3000}))["made"]
+            [0]
+        .as_u64()
+        .unwrap();
+    let r = run(&mut s, "scan_snap", json!({"cloud": id, "ids": [far]}));
+    assert_eq!(r["skipped"][0]["why"], json!("the scan shows no face of it"), "{r}");
+    let e = s.execute("scan_snap", &json!({"cloud": id, "ids": [wall_id], "reach": 5})).unwrap_err();
+    assert!(e.contains("`reach`"), "{e}");
+}
+
+#[test]
+fn scan_snap_meets_two_walls_snapped_at_their_corner_where_their_new_lines_cross() {
+    // An L of 250 mm walls: along y 0 from x 0 east, and along x 0 from y 0 north, their outer faces at -125.
+    let f = vec![
+        wall(-125.0, -125.0, 6000.0, -125.0, 0.0, 3000.0),
+        wall(125.0, 125.0, 6000.0, 125.0, 0.0, 3000.0),
+        wall(-125.0, -125.0, -125.0, 6000.0, 0.0, 3000.0),
+        wall(125.0, 125.0, 125.0, 6000.0, 0.0, 3000.0),
+    ];
+    let mut s = Session::new();
+    let path = xyz("snap-corner", "corner.xyz", &points(&f, 20.0));
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    // Drawn 60 mm off each, meeting at (60, 60).
+    let r = run(
+        &mut s,
+        "scan_accept",
+        json!({"walls": [{"from": [60, 60], "to": [6000, 60], "thickness": 250}, {"from": [60, 60], "to": [60, 6000], "thickness": 250}], "height": 3000}),
+    );
+    let ids: Vec<u64> = r["made"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    run(&mut s, "scan_snap", json!({"cloud": id, "ids": ids}));
+    let at = |id: u64| match s.model.elements.get(id) {
+        Some(crate::model::Element::Wall(w)) => (w.start, w.end),
+        _ => panic!("no wall"),
+    };
+    let ((a, b), (c, d)) = (at(ids[0]), at(ids[1]));
+    assert!(a.0.abs() < 3.0 && a.1.abs() < 3.0, "{a:?}");
+    assert!(c.0.abs() < 3.0 && c.1.abs() < 3.0, "{c:?}");
+    assert!(b.1.abs() < 3.0 && d.0.abs() < 3.0, "{b:?} {d:?}");
 }

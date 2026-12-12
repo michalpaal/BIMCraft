@@ -529,3 +529,27 @@ fn model_the_whole_building_runs_every_step_builds_the_sure_and_checks_the_model
     assert_eq!(d.step, crate::scan::Step::Check);
     assert!(d.check.as_ref().is_some_and(|c| c.coverage > 0.5), "{:?}", d.check.as_ref().map(|c| c.coverage));
 }
+
+#[test]
+fn snap_selected_walls_to_the_scan_puts_a_wall_drawn_off_on_the_faces_the_scan_shows() {
+    let mut h = app("");
+    let r = h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    assert!(r["id"].as_u64().is_some(), "{r}");
+    // The south wall, 200 thick, its faces at y 0 and -200: drawn 60 mm north of where it stands.
+    let r = h
+        .state_mut()
+        .session
+        .execute("scan_accept", &json!({"walls": [{"from": [0, -40], "to": [6000, -40], "thickness": 200}], "height": 2700}))
+        .unwrap();
+    let id = r["made"][0].as_u64().unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    h.state_mut().selection = vec![id];
+    h.run();
+    press(&mut h, "Snap Selected Walls to the Scan");
+    let w = h.state().session.model.wall(id).unwrap().clone();
+    assert!((w.start.1 + 100.0).abs() < 5.0 && (w.end.1 + 100.0).abs() < 5.0, "{:?} {:?}", w.start, w.end);
+    let (text, error) = h.state().scan_to_model.as_ref().unwrap().message.clone().unwrap();
+    assert!(!error && text.starts_with("Snapped to the scan: 1 moved"), "{text}");
+}

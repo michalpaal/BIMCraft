@@ -599,6 +599,24 @@ pub static ALL: &[Command] = &[
          rest is (`existing`, true by default); a scan_accept {openings} builds a review's",
         scan_openings,
     ),
+    edit(
+        "scan_snap",
+        ui_msg!("Snap to Scan"),
+        &[],
+        "{cloud, ids | id, reach?, spacing?, thickness?, apply?} walls drawn or moved by hand put on the faces a scan (`cloud`, \
+         the point cloud's id) shows of them, read `spacing` mm apart (20; 10 to 200) up to `reach` mm beyond where each face \
+         is drawn (200; 20 to 1000), 150 in from its ends, base and top, along a tenth of its length at least: the two faces with little between them as near \
+         where it is drawn as any, else the one face nearest, its thickness kept. Each wall moves across its line and turns \
+         as its faces do (up to 5°), its ends where they were along it; with both faces showing it takes their thickness \
+         (`thickness`, true by default: a project's wall type as thick within 3 mm, else a new `Scan <thickness>`) where it \
+         differs by 10 mm or more. Straight upright walls only: curved, slanted, profiled, curtain and pinned walls are \
+         `skipped` [{id, why}]. Replies `walls` [{id, move (mm, its centre's move to its left at its middle), turn \
+         (degrees, anticlockwise), thickness (its new one, or null), was (its thickness), seen [exterior, interior], \
+         points, rms, coverage (the share of its length the scan shows), confidence, reasons, start, end (its new line), \
+         changed}]; `apply` (true by default) moves them, all in one undo step, two snapped that meet at a corner ending \
+         where their new lines cross",
+        scan_snap,
+    ),
     other(
         "scan_deviation",
         ui_msg!("Scan Deviation"),
@@ -12498,15 +12516,7 @@ fn scan_roof(s: &mut Session, c: &str, r: &Value) -> Result<u64, String> {
 /// A wall a scan showed, from `from` to `to` on `level` and `height` tall, of a wall type `thickness` thick (rounded to 5 mm):
 /// one of the project's within 3 mm, or a new `Scan <thickness>`. Its ids.
 fn scan_wall(s: &mut Session, from: [f64; 2], to: [f64; 2], thickness: f64, level: u64, height: f64) -> Result<Vec<u64>, String> {
-    let thickness = (thickness / 5.0).round() * 5.0;
-    let name = match s.model.types.wall.iter().find(|(_, t)| t.curtain.is_none() && (t.thickness - thickness).abs() <= 3.0) {
-        Some((name, _)) => name.clone(),
-        None => {
-            let name = format!("Scan {thickness}");
-            edit_type(s, &json!({"category": "wall", "name": name, "thickness": thickness}))?;
-            name
-        }
-    };
+    let name = scan_wall_type(s, thickness)?;
     let r = wall(s, &json!({"points": [from, to], "type": name, "level": level, "height": height}))?;
     Ok(r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect())
 }
@@ -12530,6 +12540,180 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     };
     let r = column(s, &json!({"at": at, "type": name, "angle": angle, "level": level, "height": height}))?;
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
+}
+
+/// The wall type `thickness` thick (rounded to 5 mm): one of the project's within 3 mm, or a new `Scan <thickness>`.
+fn scan_wall_type(s: &mut Session, thickness: f64) -> Result<String, String> {
+    let thickness = (thickness / 5.0).round() * 5.0;
+    match scan_wall_type_of(&s.model, thickness) {
+        Some(name) => Ok(name),
+        None => {
+            let name = format!("Scan {thickness}");
+            edit_type(s, &json!({"category": "wall", "name": name, "thickness": thickness}))?;
+            Ok(name)
+        }
+    }
+}
+
+/// The project's wall type `thickness` thick (rounded to 5 mm) within 3 mm, if it has one.
+fn scan_wall_type_of(m: &Model, thickness: f64) -> Option<String> {
+    let thickness = (thickness / 5.0).round() * 5.0;
+    m.types.wall.iter().find(|(_, t)| t.curtain.is_none() && (t.thickness - thickness).abs() <= 3.0).map(|(name, _)| name.clone())
+}
+
+/// Two walls snapped meet at where their lines cross when they turn this much, degrees, at least, and it is this near
+/// where the ends were, mm.
+const SNAP_CORNER: f64 = 10.0;
+const SNAP_REACH_CORNER: f64 = 500.0;
+
+/// How little a wall moves, mm, or its thickness changes, for Snap to Scan to leave it be.
+const SNAP_STILL: f64 = 2.0;
+const SNAP_THICKER: f64 = 10.0;
+
+/// Walls put on the faces a scan shows of them: `scan_snap`.
+fn scan_snap(s: &mut Session, p: &Value) -> R {
+    use crate::scan_model::snap;
+    let c = "scan_snap";
+    let cloud = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(cloud).cloned() else {
+        return Err(bad(c, format!("{cloud} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let ids = ids_param(c, &s.model, p)?;
+    let reach = within(c, p, "reach", 200.0, 20.0, 1000.0)?;
+    let spacing = within(c, p, "spacing", 20.0, 10.0, 200.0)?;
+    let thick = flag_or(c, p, "thickness", true)?;
+    let apply = flag_or(c, p, "apply", true)?;
+    if let Some(cl) = s.model.clouds.get(&pc.cloud) {
+        let _ = cl.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let (mut out, mut skipped, mut moves) = (Vec::new(), Vec::new(), Vec::new());
+    for id in ids {
+        let m = Arc::clone(&s.model);
+        let Some(Element::Wall(w)) = m.elements.get(id) else {
+            skipped.push(json!({"id": id, "why": "no wall"}));
+            continue;
+        };
+        let curtain = m.types.wall.get(&w.type_name).is_some_and(|t| t.curtain.is_some());
+        let why = if w.arc != 0.0 {
+            Some("curved")
+        } else if w.slant != 0.0 {
+            Some("slanted")
+        } else if !w.profile.is_empty() {
+            Some("profiled")
+        } else if curtain || w.panel_of.is_some() {
+            Some("a curtain wall")
+        } else if m.is_pinned(id) {
+            Some("pinned")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            skipped.push(json!({"id": id, "why": why}));
+            continue;
+        }
+        let sw = snap::SnapWall {
+            start: [w.start.0, w.start.1],
+            end: [w.end.0, w.end.1],
+            faces: walls::faces(&m, w),
+            base: m.base_z(w),
+            top: m.top_z(w),
+        };
+        let points = snap::wall_points(&m, &pc, &sw, reach, spacing, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+        let Some(f) = snap::fit(&points, &sw, reach) else {
+            skipped.push(json!({"id": id, "why": "the scan shows no face of it"}));
+            continue;
+        };
+        let was = m.thickness(w);
+        let thickness = f.thickness.filter(|t| thick && (t - was).abs() >= SNAP_THICKER);
+        let type_name = match thickness {
+            Some(t) if apply => scan_wall_type(s, t)?,
+            Some(t) => scan_wall_type_of(&m, t).unwrap_or_else(|| format!("Scan {}", (t / 5.0).round() * 5.0)),
+            None => w.type_name.clone(),
+        };
+        let m = Arc::clone(&s.model);
+        // The centre line where the faces put it, its ends where they were along it.
+        let (d, length) = (w.end - w.start, (w.end - w.start).length());
+        let left = P2(-d.1 / length, d.0 / length);
+        let cs = w.start + left * (f.centre - f.slope * length / 2.0);
+        let ce = w.end + left * (f.centre + f.slope * length / 2.0);
+        // The location line as far from the centre line as the type puts it.
+        let w2 = Wall { type_name: type_name.clone(), ..w.clone() };
+        let centre = match thickness {
+            // A type not made yet: one layer, as a new one would be.
+            Some(t) if !m.types.wall.contains_key(&type_name) => {
+                let t = (t / 5.0).round() * 5.0;
+                walls::depth(t, &[], w.location) - t / 2.0
+            }
+            _ => walls::centre(&m, &w2),
+        };
+        let nd = ce - cs;
+        let nleft = P2(-nd.1 / nd.length().max(1e-9), nd.0 / nd.length().max(1e-9));
+        let (start, end) = (micron(cs - nleft * centre), micron(ce - nleft * centre));
+        let moved = f.centre - walls::centre(&m, w);
+        let turn = f.slope.atan().to_degrees();
+        let changed = moved.abs() >= SNAP_STILL || (f.slope * length / 2.0).abs() >= SNAP_STILL || thickness.is_some();
+        let seen: Vec<&str> = [(f.seen.0, "exterior"), (f.seen.1, "interior")].iter().filter(|x| x.0).map(|x| x.1).collect();
+        out.push(json!({
+            "id": id, "move": tenth(moved), "turn": (turn * 1000.0).round() / 1000.0 + 0.0,
+            "thickness": thickness.map(|t| (t / 5.0).round() * 5.0), "was": tenth(was), "seen": seen,
+            "points": f.points, "rms": tenth(f.rms), "coverage": (f.coverage * 100.0).round() / 100.0,
+            "confidence": (f.confidence * 100.0).round() / 100.0, "reasons": f.reasons,
+            "start": [tenth(start.0), tenth(start.1)], "end": [tenth(end.0), tenth(end.1)], "changed": changed,
+        }));
+        if changed {
+            moves.push((id, start, end, type_name));
+        }
+    }
+    if apply {
+        // Where two walls snapped meet, their ends at where their new lines cross, if they cross near there and not
+        // nearly along each other.
+        let lines: BTreeMap<Id, (P2, P2)> = moves.iter().map(|(id, a, b, _)| (*id, (*a, *b))).collect();
+        let mut ends: BTreeMap<Id, (P2, P2)> = lines.clone();
+        for (id, (a, b)) in &lines {
+            for at_end in [false, true] {
+                let (others, _) = walls::joined(&s.model, *id, at_end);
+                let [other] = others.as_slice() else { continue };
+                let Some((c, d)) = lines.get(other) else { continue };
+                let (u, v) = (*b - *a, *d - *c);
+                let cross = u.cross(v);
+                if cross.abs() < (u.length() * v.length() * SNAP_CORNER.to_radians().sin()).max(1e-9) {
+                    continue;
+                }
+                let at = *a + u * ((*c - *a).cross(v) / cross);
+                let here = if at_end { *b } else { *a };
+                if at.is_finite() && at.dist(here) <= SNAP_REACH_CORNER {
+                    let e = ends.entry(*id).or_insert((*a, *b));
+                    if at_end {
+                        e.1 = micron(at);
+                    } else {
+                        e.0 = micron(at);
+                    }
+                }
+            }
+        }
+        // Its type first, then each end moved as Move moves one, the walls joined to it stretching to keep their joins.
+        for (id, start, end, type_name) in &moves {
+            let (id, start, end, type_name) = (*id, *start, *end, type_name.clone());
+            if s.model.wall(id).is_some_and(|w| w.type_name != type_name) {
+                modify(s, &json!({"id": id, "type": type_name}))?;
+            }
+            for (at_start, to) in [(true, start), (false, end)] {
+                let Some(w) = s.model.wall(id) else { continue };
+                let by = to - if at_start { w.start } else { w.end };
+                if by.length() > 1e-6 {
+                    relocate(c, s, &[id], &Motion { map: &|q| micron(q + by), slide: Some(by), mirror: false }, Some(at_start))?;
+                }
+            }
+        }
+        // Then each wall snapped where it was found, as a neighbour snapped after it may have pulled its end.
+        for (id, (start, end)) in ends {
+            if s.model.wall(id).is_some_and(|w| w.start.dist(start) > 1e-6 || w.end.dist(end) > 1e-6) {
+                modify(s, &json!({"id": id, "start": [start.0, start.1], "end": [end.0, end.1]}))?;
+            }
+        }
+    }
+    Ok(json!({"walls": out, "skipped": skipped, "applied": apply}))
 }
 
 /// A whole building modelled from a scan in one step: `scan_building`.

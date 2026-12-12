@@ -271,6 +271,24 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **On the first test project**, over the 234 walls found and built: 55 in a second (18 doors, 37 windows, 48 sure). The
     rooms' doors come out 760 to 820 by 1960 to 1990, the facade's windows 640 to 750 by 1470 to 1530; the doubtful are
     wide gaps at the ground floor and walls seen from one side.
+- <a id="snap"></a>**`scan_snap {cloud, ids, reach?, spacing?, thickness?, apply?}`.** Snap to Scan: walls drawn or moved by
+  hand put on the faces the scan shows of them (`scan_model/snap.rs`). The points round each wall, `reach` mm (200) beyond
+  where its faces are drawn and 150 mm in from its ends, base and top, are counted by how far to its left they lie in 5 mm
+  bins; each peak of 30 points or more is a face, a line fitted through the points within 20 mm of it (twice, the second
+  time to the first line). Two faces 40 to 1500 mm apart with little between them (under 30% of the thinner face's points:
+  a cupboard's front and the wall behind it have the wall's face between) are the wall's, the pair nearest where it is
+  drawn; else the one face nearest, the thickness kept. The wall moves across its line and turns as its faces do (up to
+  5°; more, and it keeps its direction), its ends where they were along it, each end moved as Move moves one, so the walls
+  joined to it stretch to keep the corner; with both faces showing it takes their thickness where it differs by 10 mm or
+  more (a project's type as thick, else `Scan <thickness>`). A wall within 2 mm stays as it is (`changed: false`). A face
+  seen along less than 1 m keeps the wall's direction; a wall the scan shows along less than a tenth of is left alone.
+  After each end has moved, the walls snapped are set where they were found, two that meet at a corner (10° apart at
+  least) ending where their new lines cross, since a neighbour snapped after a wall pulls its end with its own.
+  Curved, slanted, profiled, curtain and pinned walls are skipped, with why.
+  - **On the first test project**, every wall `scan_building` built moved 50 mm to its left as if drawn off by hand (115
+    walls; `move` refused ten): in 9.6 s, 75 found their move within 5 mm of it and 81 ended within 15 mm of where they were; the model stands within 20 mm of
+    46% of the scan again (49% before the move, 17% after it). What it misses is mostly walls seen from one side, whose
+    strongest face may be a wall's other layer or a cupboard's, and a few thin partitions where two walls lie close.
 - <a id="building"></a>**`scan_building {cloud, sure?, terrain?, existing?}`.** A whole building in one step, one undo: the
   storeys, each level's walls and columns (lowest first, as tall as its storey), the roofs (the walls under them attached),
   the floors, the doors and windows and the ground, each finder's proposals of `sure` confidence (0.8) built as `scan_accept`
@@ -363,6 +381,8 @@ agent can drive the same flow.
 
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
+- **Snap Selected Walls to the Scan**, beside it, runs `scan_snap` on the walls selected, in one undo step, and says how
+  many moved, how many fit already and how many it left.
 - **Model the Whole Building**, a button over the steps, runs them in turn, each found on a thread of its own as its Find
   button would: the storeys, then each level's walls lowest first, the roofs, the floors, the doors and windows and the
   ground, building what each is sure of (Shift+A, then Create) before the next, and at the end the Check. What it was less

@@ -847,6 +847,30 @@ impl BimApp {
         }
     }
 
+    /// Snap to Scan: the walls selected put on the faces the scan shows of them, in one undo step.
+    pub(crate) fn scan_snap(&mut self, d: &mut ScanToModel) {
+        let Some(cloud) = d.cloud else { return };
+        let ids: Vec<Id> = self.selection.iter().copied().filter(|id| self.session.model.wall(*id).is_some()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        d.message = Some(match self.exec("scan_snap", &json!({"cloud": cloud, "ids": ids})) {
+            Ok(r) => {
+                let moved = r["walls"].as_array().map_or(0, |w| w.iter().filter(|w| w["changed"] == json!(true)).count());
+                let fit = r["walls"].as_array().map_or(0, Vec::len) - moved;
+                let skipped = r["skipped"].as_array().map_or(0, Vec::len);
+                (
+                    tf(
+                        "Snapped to the scan: {} moved, {} fit already, {} left as they were (no faces in the scan, or curved, slanted or pinned).",
+                        &[&moved.to_string(), &fit.to_string(), &skipped.to_string()],
+                    ),
+                    false,
+                )
+            }
+            Err(e) => (e, true),
+        });
+    }
+
     /// Model the Whole Building: starts with the storeys.
     pub(crate) fn scan_auto_start(&mut self, d: &mut ScanToModel) {
         let queue = [Step::Storeys, Step::Roofs, Step::Floors, Step::Openings, Step::Terrain, Step::Check].map(|s| (s, None)).into();
@@ -1102,6 +1126,7 @@ impl BimApp {
             self.scan_auto_step(&mut d);
         }
         let mut whole = false;
+        let mut snap = false;
         let mut open = true;
         let mut create = false;
         let mut find = None;
@@ -1132,6 +1157,14 @@ impl BimApp {
                         .clicked()
                     {
                         whole = true;
+                    }
+                    let walls = self.selection.iter().filter(|id| self.session.model.wall(**id).is_some()).count();
+                    if ui
+                        .add_enabled(d.cloud.is_some() && d.job.is_none() && !running && walls > 0, egui::Button::new(t("Snap Selected Walls to the Scan")))
+                        .on_hover_text(t("Puts the walls selected on the faces the scan shows of them: moved across, turned a little and as thick as the scan shows, the walls joined to them following."))
+                        .clicked()
+                    {
+                        snap = true;
                     }
                     if running {
                         ui.label(RichText::new(t("Modelling the whole building…")).color(pal().muted));
@@ -1521,6 +1554,9 @@ impl BimApp {
         }
         if whole {
             self.scan_auto_start(&mut d);
+        }
+        if snap {
+            self.scan_snap(&mut d);
         }
         if create {
             self.scan_create(&mut d);
