@@ -416,7 +416,7 @@ fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and
     h.run();
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
-    press(&mut h, "6 Check");
+    press(&mut h, "7 Check");
     press(&mut h, "Check Against the Scan");
     wait(&mut h);
     let d = h.state().scan_to_model.as_ref().unwrap();
@@ -472,4 +472,32 @@ fn scan_to_model_finds_a_door_in_a_wall_built_draws_it_and_builds_it_when_kept()
     let doors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Door(_))).count();
     assert_eq!(doors, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
     assert_eq!(h.state().scan_to_model.as_ref().unwrap().openings[0].choice, Choice::Made);
+}
+
+#[test]
+fn scan_to_model_finds_the_floor_the_walls_close_in_and_builds_it_when_kept() {
+    let mut h = app("");
+    let r = h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    assert!(r["id"].as_u64().is_some(), "{r}");
+    let walls = json!([
+        {"from": [-100, -100], "to": [6100, -100], "thickness": 200},
+        {"from": [6100, -100], "to": [6100, 4100], "thickness": 200},
+        {"from": [6100, 4100], "to": [-100, 4100], "thickness": 200},
+        {"from": [-100, 4100], "to": [-100, -100], "thickness": 200},
+    ]);
+    h.state_mut().session.execute("scan_accept", &json!({"walls": walls, "height": 2700})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "6 Floors");
+    press(&mut h, "Find Floors");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.floors.len(), 1, "{:?} {:?}", d.floors, d.message);
+    let f = &d.floors[0];
+    assert!(f.boundary.len() == 4 && (f.area - 6.4 * 4.4).abs() < 1.5 && f.seen > 0.8, "{f:?}");
+    press(&mut h, "Accept (A)");
+    press(&mut h, "Create 1 Floors");
+    let floors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Floor(_))).count();
+    assert_eq!(floors, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
 }

@@ -96,7 +96,7 @@ pub fn openings(
         lo[2] = lo[2].min(w.base);
         hi[2] = hi[2].max(w.top);
     }
-    let (from, to) = local_box(model, pc, lo, hi);
+    let (from, to) = super::local_box(model, pc, lo, hi);
     if let Some(p) = progress {
         p.stage("Reading the scan", 0);
     }
@@ -107,24 +107,6 @@ pub fn openings(
         p.stage("Finding openings", 0);
     }
     Ok(find(&points, walls))
-}
-
-/// The box in the scan's own coordinates round the model's box `lo`–`hi`.
-fn local_box(model: &Model, pc: &PointCloud, lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
-    let (sin, cos) = (-pc.angle).to_radians().sin_cos();
-    let lift = model.elevation(pc.level) + pc.offset;
-    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for corner in 0..4 {
-        let x = if corner & 1 == 0 { lo[0] } else { hi[0] } - pc.at.0;
-        let y = if corner & 2 == 0 { lo[1] } else { hi[1] } - pc.at.1;
-        let q = [x * cos - y * sin, x * sin + y * cos];
-        for k in 0..2 {
-            min[k] = min[k].min(q[k]);
-            max[k] = max[k].max(q[k]);
-        }
-    }
-    (min[2], max[2]) = (lo[2] - lift, hi[2] - lift);
-    (min, max)
 }
 
 /// The openings `points` show in `walls`, numbered from 1.

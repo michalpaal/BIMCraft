@@ -949,6 +949,42 @@ fn scan_accept_builds_the_roofs_a_review_kept_as_scan_roofs_would_without_readin
 }
 
 #[test]
+fn scan_floors_proposes_the_floor_the_walls_close_in_where_the_scan_shows_one_and_none_where_a_floor_stands() {
+    // A room 8 by 5 m inside 300 mm walls, its floor at 0 seen; the street outside seen too, at the same height.
+    let f = vec![level(0.0, 0.0, 8000.0, 5000.0, 0.0), level(-6000.0, -6000.0, 14_000.0, -500.0, 0.0)];
+    let mut s = Session::new();
+    let pts = points(&f, 50.0);
+    let path = xyz("floors", "room.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let walls = json!([
+        {"from": [-150, -150], "to": [8150, -150], "thickness": 300},
+        {"from": [8150, -150], "to": [8150, 5150], "thickness": 300},
+        {"from": [8150, 5150], "to": [-150, 5150], "thickness": 300},
+        {"from": [-150, 5150], "to": [-150, -150], "thickness": 300},
+    ]);
+    run(&mut s, "scan_accept", json!({"walls": walls, "height": 2700}));
+    let r = run(&mut s, "scan_floors", json!({"cloud": id}));
+    let list = r["floors"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    let f = &list[0];
+    let b: Vec<[f64; 2]> = serde_json::from_value(f["boundary"].clone()).unwrap();
+    assert_eq!(b.len(), 4, "{f}");
+    let (x0, x1) = (b.iter().map(|q| q[0]).fold(f64::INFINITY, f64::min), b.iter().map(|q| q[0]).fold(f64::NEG_INFINITY, f64::max));
+    assert!((x0 + 300.0).abs() <= 100.0 && (x1 - 8300.0).abs() <= 100.0, "along the walls' outer faces: {b:?}");
+    assert!(f["confidence"].as_f64().unwrap() >= 0.99, "{f}");
+    // Built, then none proposed again.
+    let made = run(&mut s, "scan_floors", json!({"cloud": id, "apply": true}));
+    let floor = made["made"][0].as_u64().unwrap();
+    assert!(matches!(s.model.elements.get(floor), Some(crate::model::Element::Floor(_))), "{made}");
+    let again = run(&mut s, "scan_floors", json!({"cloud": id}));
+    assert_eq!(again["floors"], json!([]), "{again}");
+    // A review's, by scan_accept.
+    s.execute("undo", &json!({})).unwrap();
+    let r = run(&mut s, "scan_accept", json!({"floors": [f]}));
+    assert!(matches!(s.model.elements.get(r["made"][0].as_u64().unwrap()), Some(crate::model::Element::Floor(_))), "{r}");
+}
+
+#[test]
 fn scan_openings_finds_a_door_and_a_window_in_a_wall_builds_them_of_types_their_size_and_leaves_them_out_once_built() {
     // A 300 mm wall 6 m long, both faces scanned but where a door (1.0 to 1.9 m, to 2.1 m up) and a window (3.0 to 4.5 m,
     // 0.9 to 2.4 m up) are; their reveals across it.

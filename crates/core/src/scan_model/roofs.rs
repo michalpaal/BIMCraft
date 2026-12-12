@@ -70,7 +70,7 @@ const FALLS: f64 = 600.0;
 /// The outline is simplified to within this of its cells' edges, mm.
 const SIMPLIFY: f64 = 150.0;
 /// An edge within this of a roof's direction is laid along it, degrees.
-const SNAP: f64 = 12.0;
+pub(crate) const SNAP: f64 = 12.0;
 /// An edge shorter than this is dropped from the outline, mm,
 const SHORTEST: f64 = 250.0;
 /// and one slanting across the roof's directions shorter than this: a corner cut off where the cells along its hip were too
@@ -138,7 +138,7 @@ pub struct Roofs {
     pub cells: usize,
 }
 
-type Cell = (i64, i64);
+pub(crate) type Cell = (i64, i64);
 /// A plane's eave: the edge it slopes from and the slope, if it has one.
 type Eave = Option<(usize, f64)>;
 /// An outline and each edge's plane, if an eave.
@@ -1323,7 +1323,7 @@ fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 /// `area` closed `r` cells: grown out `r` and back, so gaps narrower than twice that are filled and its outline kept.
-fn close(area: &mut HashSet<Cell>, r: i64) {
+pub(crate) fn close(area: &mut HashSet<Cell>, r: i64) {
     let grown: HashSet<Cell> = area.iter().flat_map(|c| (-r..=r).flat_map(move |i| (-r..=r).map(move |j| (c.0 + i, c.1 + j)))).collect();
     let shrunk: HashSet<Cell> =
         grown.iter().filter(|c| (-r..=r).all(|i| (-r..=r).all(|j| grown.contains(&(c.0 + i, c.1 + j))))).copied().collect();
@@ -1331,7 +1331,7 @@ fn close(area: &mut HashSet<Cell>, r: i64) {
 }
 
 /// The outer outline of `area`, along its cells' edges counterclockwise, mm; none for none.
-fn outer_loop(area: &HashSet<Cell>) -> Option<Vec<[f64; 2]>> {
+pub(crate) fn outer_loop(area: &HashSet<Cell>) -> Option<Vec<[f64; 2]>> {
     // Each edge of a cell with no cell beyond it, from corner to corner with the area on its left.
     let mut next: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
     let mut sorted: Vec<&Cell> = area.iter().collect();
@@ -1380,7 +1380,7 @@ fn outer_loop(area: &HashSet<Cell>) -> Option<Vec<[f64; 2]>> {
 
 /// Whether `ring` is a simple outline counterclockwise: three points or more, none on another's edge, no edge crossing or
 /// touching another but its neighbours where they meet, none folding back on the one before it.
-fn simple(ring: &[[f64; 2]]) -> bool {
+pub(crate) fn simple(ring: &[[f64; 2]]) -> bool {
     use crate::geom::P2;
     let n = ring.len();
     if n < 3 || signed_area(ring) <= 0.0 {
@@ -1407,14 +1407,14 @@ fn simple(ring: &[[f64; 2]]) -> bool {
     true
 }
 
-fn signed_area(p: &[[f64; 2]]) -> f64 {
+pub(crate) fn signed_area(p: &[[f64; 2]]) -> f64 {
     let n = p.len();
     (0..n).map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1]).sum::<f64>() / 2.0
 }
 
 /// A closed outline with its points within `tolerance` of the lines kept dropped (Douglas–Peucker, from its two points
 /// farthest apart).
-fn simplify(ring: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
+pub(crate) fn simplify(ring: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
     let n = ring.len();
     if n < 4 {
         return ring.to_vec();
@@ -1502,14 +1502,14 @@ fn directions(parts: &[&Patch], outline: &[[f64; 2]]) -> Vec<f64> {
 }
 
 /// How far apart two directions are taken square to each other, degrees, 0 to 45.
-fn turn90(a: f64, b: f64) -> f64 {
+pub(crate) fn turn90(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(90.0);
     d.min(90.0 - d)
 }
 
 /// The outline with each edge near one of `directions` (or square to it) laid along it through its middle, edges then
 /// running the same way joined, short ones dropped, and the points where the edges' lines meet.
-fn snapped(outline: &[[f64; 2]], directions: &[f64]) -> Vec<[f64; 2]> {
+pub(crate) fn snapped(outline: &[[f64; 2]], directions: &[f64]) -> Vec<[f64; 2]> {
     // Each edge as a line: a point on it and its direction.
     let n = outline.len();
     let mut lines: Vec<([f64; 2], [f64; 2], f64)> = Vec::new();

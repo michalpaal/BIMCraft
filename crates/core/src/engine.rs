@@ -629,9 +629,10 @@ impl Session {
         params: &Value,
         progress: Option<Arc<crate::progress::Progress>>,
     ) -> Result<Value, String> {
-        if !matches!(id, "scan_levels" | "scan_walls" | "scan_roofs" | "scan_terrain" | "scan_openings" | "scan_deviation") {
+        if !matches!(id, "scan_levels" | "scan_walls" | "scan_roofs" | "scan_terrain" | "scan_openings" | "scan_floors" | "scan_deviation")
+        {
             return Err(format!(
-                "{id}: only scan_levels, scan_walls, scan_roofs, scan_terrain, scan_openings and scan_deviation propose ahead"
+                "{id}: only scan_levels, scan_walls, scan_roofs, scan_terrain, scan_openings, scan_floors and scan_deviation propose ahead"
             ));
         }
         let mut params = params.clone();

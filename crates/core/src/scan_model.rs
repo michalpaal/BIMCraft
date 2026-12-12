@@ -9,6 +9,7 @@ use crate::model::{Model, PointCloud};
 use crate::progress::Progress;
 
 pub mod deviation;
+pub mod floors;
 pub mod openings;
 pub mod roofs;
 pub mod terrain;
@@ -105,6 +106,24 @@ pub fn read(model: &Model, pc: &PointCloud, spacing: f64, progress: Option<&Prog
     let (lo, hi) = cloud.bounds();
     let points = cloud.points_in(lo, hi, spacing, READ_MOST, progress)?;
     Ok(fit::thin(&points, spacing))
+}
+
+/// The box in the scan's own coordinates round the model's box `lo`–`hi`.
+pub(crate) fn local_box(model: &Model, pc: &PointCloud, lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let (sin, cos) = (-pc.angle).to_radians().sin_cos();
+    let lift = model.elevation(pc.level) + pc.offset;
+    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for corner in 0..4 {
+        let x = if corner & 1 == 0 { lo[0] } else { hi[0] } - pc.at.0;
+        let y = if corner & 2 == 0 { lo[1] } else { hi[1] } - pc.at.1;
+        let q = [x * cos - y * sin, x * sin + y * cos];
+        for k in 0..2 {
+            min[k] = min[k].min(q[k]);
+            max[k] = max[k].max(q[k]);
+        }
+    }
+    (min[2], max[2]) = (lo[2] - lift, hi[2] - lift);
+    (min, max)
 }
 
 /// The median of `v`, which it sorts; none of none.

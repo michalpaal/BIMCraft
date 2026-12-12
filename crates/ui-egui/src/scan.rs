@@ -30,6 +30,8 @@ pub(crate) enum Step {
     Terrain,
     /// Doors and windows in the walls built: `scan_openings`.
     Openings,
+    /// Floors the walls built close in: `scan_floors`.
+    Floors,
     /// How far what was built stands from the scan: `scan_deviation`.
     Check,
 }
@@ -162,6 +164,62 @@ pub(crate) fn opening_rows(r: &Value) -> Vec<OpeningRow> {
                 reasons: reasons(o),
                 choice: Choice::Open,
                 proposal: o.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A floor `scan_floors` proposed on a level.
+#[derive(Clone, Debug)]
+pub(crate) struct FloorRow {
+    pub(crate) key: u64,
+    pub(crate) level: Id,
+    /// Its top's height over the level.
+    pub(crate) offset: f64,
+    pub(crate) boundary: Vec<[f64; 2]>,
+    pub(crate) area: f64,
+    pub(crate) seen: f64,
+    pub(crate) confidence: f64,
+    pub(crate) reasons: Vec<String>,
+    pub(crate) choice: Choice,
+    /// The floor as `scan_floors` replied it, which `scan_accept` builds.
+    pub(crate) proposal: Value,
+}
+
+impl FloorRow {
+    fn middle(&self) -> [f64; 2] {
+        let n = self.boundary.len().max(1) as f64;
+        let (x, y) = self.boundary.iter().fold((0.0, 0.0), |a, c| (a.0 + c[0], a.1 + c[1]));
+        [x / n, y / n]
+    }
+}
+
+/// `scan_floors`' reply as rows, least sure first (as it replies them).
+pub(crate) fn floor_rows(r: &Value) -> Vec<FloorRow> {
+    r["floors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let boundary: Vec<[f64; 2]> = v["boundary"]
+                .as_array()?
+                .iter()
+                .filter_map(|q| match q.as_array().map(Vec::as_slice) {
+                    Some([x, y]) => Some([x.as_f64()?, y.as_f64()?]),
+                    _ => None,
+                })
+                .collect();
+            Some(FloorRow {
+                key: v["key"].as_u64().unwrap_or(0),
+                level: v["level"].as_u64()?,
+                offset: f(v, "offset"),
+                boundary,
+                area: f(v, "area"),
+                seen: f(v, "seen"),
+                confidence: f(v, "confidence"),
+                reasons: reasons(v),
+                choice: Choice::Open,
+                proposal: v.clone(),
             })
         })
         .collect()
@@ -312,6 +370,7 @@ pub(crate) struct ScanToModel {
     pub(crate) roofs: Vec<RoofRow>,
     pub(crate) terrain: Vec<TerrainRow>,
     pub(crate) openings: Vec<OpeningRow>,
+    pub(crate) floors: Vec<FloorRow>,
     pub(crate) check: Option<CheckReport>,
     /// How tall the walls are built: the storey's ceiling less its floor, as `scan_walls` said.
     pub(crate) height: f64,
@@ -341,6 +400,7 @@ impl ScanToModel {
             roofs: Vec::new(),
             terrain: Vec::new(),
             openings: Vec::new(),
+            floors: Vec::new(),
             check: None,
             height: 2700.0,
             current: None,
@@ -366,6 +426,7 @@ impl ScanToModel {
             Step::Roofs => self.roofs.iter().map(|r| r.choice).collect(),
             Step::Terrain => self.terrain.iter().map(|r| r.choice).collect(),
             Step::Openings => self.openings.iter().map(|o| o.choice).collect(),
+            Step::Floors => self.floors.iter().map(|o| o.choice).collect(),
             Step::Check => Vec::new(),
         }
     }
@@ -377,6 +438,7 @@ impl ScanToModel {
             Step::Roofs => self.roofs.get_mut(i).map(|r| &mut r.choice),
             Step::Terrain => self.terrain.get_mut(i).map(|r| &mut r.choice),
             Step::Openings => self.openings.get_mut(i).map(|o| &mut o.choice),
+            Step::Floors => self.floors.get_mut(i).map(|o| &mut o.choice),
             Step::Check => None,
         };
         if let Some(choice) = row.filter(|c| **c != Choice::Made) {
@@ -421,6 +483,7 @@ impl ScanToModel {
             Step::Roofs => self.roofs.iter().enumerate().filter(|(_, r)| r.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Terrain => (0..self.terrain.len()).collect(),
             Step::Openings => self.openings.iter().enumerate().filter(|(_, o)| o.confidence >= SURE).map(|(i, _)| i).collect(),
+            Step::Floors => self.floors.iter().enumerate().filter(|(_, o)| o.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Check => Vec::new(),
         };
         let choices = self.choices();
@@ -659,6 +722,7 @@ impl BimApp {
             Step::Roofs => ("scan_roofs", json!({"cloud": cloud})),
             Step::Terrain => ("scan_terrain", json!({"cloud": cloud})),
             Step::Openings => ("scan_openings", json!({"cloud": cloud})),
+            Step::Floors => ("scan_floors", json!({"cloud": cloud})),
             Step::Check => ("scan_deviation", json!({"cloud": cloud})),
         };
         let progress = Arc::new(Progress::new());
@@ -728,6 +792,13 @@ impl BimApp {
                         false,
                     ));
                 }
+                Step::Floors => {
+                    d.floors = floor_rows(&r);
+                    d.current = (!d.floors.is_empty()).then_some(0);
+                    let n = d.floors.len();
+                    d.message =
+                        Some((tf("{} floors found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                }
                 Step::Check => {
                     let report = check_report(&r);
                     d.current = None;
@@ -776,6 +847,10 @@ impl BimApp {
                 let kept: Vec<&Value> = d.openings.iter().filter(|o| o.choice == Choice::Accept).map(|o| &o.proposal).collect();
                 json!({"openings": kept})
             }
+            Step::Floors => {
+                let kept: Vec<&Value> = d.floors.iter().filter(|o| o.choice == Choice::Accept).map(|o| &o.proposal).collect();
+                json!({"floors": kept})
+            }
             Step::Check => return,
         };
         match self.exec("scan_accept", &params) {
@@ -795,6 +870,7 @@ impl BimApp {
                     Step::Roofs => d.roofs.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
                     Step::Terrain => d.terrain.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
                     Step::Openings => d.openings.iter_mut().filter(|o| o.choice == Choice::Accept).for_each(|o| o.choice = Choice::Made),
+                    Step::Floors => d.floors.iter_mut().filter(|o| o.choice == Choice::Accept).for_each(|o| o.choice = Choice::Made),
                     Step::Check => {}
                 }
                 let mut text = tf("{} made, one undo step.", &[&made.to_string()]);
@@ -830,6 +906,24 @@ impl BimApp {
         if let Some(key) = self.plan_key() {
             self.canvas.centre(key, bimcraft_core::geom::P2(m[0], m[1]));
         }
+    }
+
+    /// Shows the current floor: the plan of its level centred on it, or the 3D view turning about it.
+    fn scan_show_floor(&mut self, d: &ScanToModel) {
+        let Some(o) = d.current.and_then(|i| d.floors.get(i)) else { return };
+        let at = o.middle();
+        if self.sheet == Sheet::View3D {
+            let z = self.session.model.elevation(o.level) + o.offset;
+            if let Some(cam) = self.orbit.camera.as_mut() {
+                cam.target = [at[0], at[1], z];
+            }
+            return;
+        }
+        if self.plan_level() != Some(o.level) {
+            self.open_sheet(Sheet::Plan(o.level));
+        }
+        let key = self.plan_key().unwrap_or(o.level);
+        self.canvas.centre(key, bimcraft_core::geom::P2(at[0], at[1]));
     }
 
     /// Shows the current opening: the plan of its wall's level centred on it, or the 3D view turning about it.
@@ -934,7 +1028,8 @@ impl BimApp {
                         (Step::Roofs, msg!("3 Roofs")),
                         (Step::Terrain, msg!("4 Terrain")),
                         (Step::Openings, msg!("5 Openings")),
-                        (Step::Check, msg!("6 Check")),
+                        (Step::Floors, msg!("6 Floors")),
+                        (Step::Check, msg!("7 Check")),
                     ] {
                         if ui.selectable_label(d.step == step, t(label)).clicked() && d.step != step {
                             d.step = step;
@@ -981,6 +1076,7 @@ impl BimApp {
                             Step::Roofs => msg!("Find Roofs"),
                             Step::Terrain => msg!("Find Terrain"),
                             Step::Openings => msg!("Find Doors and Windows"),
+                            Step::Floors => msg!("Find Floors"),
                             Step::Check => msg!("Check Against the Scan"),
                         };
                         if ui.add_enabled(d.cloud.is_some(), egui::Button::new(t(label))).clicked() {
@@ -1038,6 +1134,7 @@ impl BimApp {
                         Step::Walls => msg!("Create {} Walls"),
                         Step::Roofs => msg!("Create {} Roofs"),
                         Step::Openings => msg!("Create {} Doors and Windows"),
+                        Step::Floors => msg!("Create {} Floors"),
                         Step::Terrain | Step::Check => msg!("Create Terrain"),
                     };
                     let words = if d.step == Step::Terrain { t(words).to_string() } else { tf(words, &[&kept.to_string()]) };
@@ -1205,6 +1302,32 @@ impl BimApp {
                                 }
                             }
                         }
+                        Step::Floors => {
+                            let levels = m.levels();
+                            for (i, o) in d.floors.iter().enumerate() {
+                                let level = levels.iter().find(|l| l.0 == o.level).map_or_else(String::new, |l| l.1.name.clone());
+                                let text = format!(
+                                    "#{}  {}  ·  {} m²  ·  {} {:.0}%  ·  {:.0}%",
+                                    o.key,
+                                    level,
+                                    o.area.round(),
+                                    t("floor seen over"),
+                                    o.seen * 100.0,
+                                    o.confidence * 100.0,
+                                );
+                                let row = ui.horizontal(|ui| {
+                                    ui.label(RichText::new(t(choice_word(o.choice))).color(ink(o.choice, o.confidence)).strong());
+                                    ui.selectable_label(d.current == Some(i), text)
+                                });
+                                if row.inner.clicked() {
+                                    d.current = Some(i);
+                                    show = true;
+                                }
+                                if !o.reasons.is_empty() {
+                                    ui.label(RichText::new(o.reasons.join("; ")).small().color(pal().muted));
+                                }
+                            }
+                        }
                         Step::Check => {
                             if let Some(c) = &d.check {
                                 let bands: Vec<String> = c.bands.iter().map(|(b, sh)| format!("≤ {} mm {:.0}%", b, sh * 100.0)).collect();
@@ -1295,6 +1418,9 @@ impl BimApp {
         if show && d.step == Step::Openings {
             self.scan_show_opening(&d);
         }
+        if show && d.step == Step::Floors {
+            self.scan_show_floor(&d);
+        }
         if open {
             self.scan_to_model = Some(d);
         } else if let Some(job) = d.job {
@@ -1325,6 +1451,10 @@ impl BimApp {
         }
         if d.step == Step::Openings {
             paint_openings(d, m, p, screen, None);
+            return;
+        }
+        if d.step == Step::Floors {
+            paint_floors(d, m, p, screen, None);
             return;
         }
         let Some(level) = d.walls_level.filter(|_| d.step == Step::Walls) else { return };
@@ -1496,6 +1626,10 @@ impl BimApp {
             paint_openings(d, &self.session.model, p, &|q: [f64; 3]| screen([q[0], q[1]]), Some(level));
             return;
         }
+        if d.step == Step::Floors {
+            paint_floors(d, &self.session.model, p, &|q: [f64; 3]| screen([q[0], q[1]]), Some(level));
+            return;
+        }
         if d.step != Step::Walls || d.walls_level != Some(level) {
             return;
         }
@@ -1621,6 +1755,29 @@ fn paint_openings(
         }
         if current {
             p.text(label_at + vec2(0.0, -12.0), Align2::CENTER_CENTER, format!("#{}", o.key), FontId::proportional(13.0), pal().accent);
+        }
+    }
+}
+
+/// The floors proposed through `screen`: each its outline at its height (on a plan, only its level's), filled faintly,
+/// coloured as the other proposals are, the current one in the accent and numbered.
+fn paint_floors(d: &ScanToModel, m: &bimcraft_core::model::Model, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui::Pos2, plan: Option<Id>) {
+    for (i, o) in d.floors.iter().enumerate() {
+        if plan.is_some_and(|l| l != o.level) {
+            continue;
+        }
+        let z = m.elevation(o.level) + o.offset;
+        let ring: Vec<egui::Pos2> = o.boundary.iter().map(|q| screen([q[0], q[1], z])).collect();
+        if ring.len() < 3 || !ring.iter().all(|q| q.is_finite()) {
+            continue;
+        }
+        let current = d.current == Some(i);
+        let colour = if current { pal().accent } else { ink(o.choice, o.confidence) };
+        p.add(egui::Shape::closed_line(ring.clone(), Stroke::new(if current { 3.0 } else { 2.0 }, colour)));
+        if current {
+            let n = ring.len() as f32;
+            let at = ring.iter().fold(egui::Pos2::ZERO, |a, q| a + q.to_vec2() / n);
+            p.text(at, Align2::CENTER_CENTER, format!("#{}", o.key), FontId::proportional(13.0), pal().accent);
         }
     }
 }

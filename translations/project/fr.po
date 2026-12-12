@@ -54,7 +54,7 @@ msgstr "Brique"
 msgid "Brick 225 x 75"
 msgstr "Brique 225 x 75"
 
-#: crates/core/src/commands.rs:8558
+#: crates/core/src/commands.rs:8574
 msgid "Camera"
 msgstr "Caméra"
 
@@ -134,11 +134,11 @@ msgstr ""
 msgid "Copper"
 msgstr "Cuivre"
 
-#: crates/core/src/commands.rs:2988
+#: crates/core/src/commands.rs:3004
 msgid "Copy"
 msgstr "Copie"
 
-#: crates/core/src/commands.rs:2997
+#: crates/core/src/commands.rs:3013
 msgid "Copy to Clipboard"
 msgstr ""
 
@@ -154,7 +154,7 @@ msgstr ""
 msgid "Crosshatch"
 msgstr "Hachures croisées"
 
-#: crates/core/src/commands.rs:3007
+#: crates/core/src/commands.rs:3023
 msgid "Cut to Clipboard"
 msgstr ""
 
@@ -186,7 +186,7 @@ msgstr ""
 msgid "Demand Factor"
 msgstr ""
 
-#: crates/core/src/commands.rs:22283
+#: crates/core/src/commands.rs:22434
 msgid "Dependent"
 msgstr "Dépendant"
 
@@ -204,7 +204,7 @@ msgid "Desk"
 msgstr "Bureau"
 
 #: crates/core/src/commands/rebar_detail.rs:163
-#: crates/core/src/commands.rs:22076
+#: crates/core/src/commands.rs:22227
 msgid "Detail"
 msgstr ""
 
@@ -281,9 +281,9 @@ msgstr "Éclairage électrique"
 msgid "Electrical Power"
 msgstr "Alimentation électrique"
 
-#: crates/core/src/commands.rs:21915
-#: crates/core/src/commands.rs:21943
-#: crates/core/src/commands.rs:27795
+#: crates/core/src/commands.rs:22066
+#: crates/core/src/commands.rs:22094
+#: crates/core/src/commands.rs:27946
 msgid "Elevation"
 msgstr "Élévation"
 
@@ -514,8 +514,8 @@ msgstr "Largeur du pied"
 msgid "Length"
 msgstr "Longueur"
 
-#: crates/core/src/commands.rs:11674
-#: crates/core/src/commands.rs:12909
+#: crates/core/src/commands.rs:11690
+#: crates/core/src/commands.rs:13050
 #: crates/core/src/model.rs:6770
 #: crates/core/src/takeoff.rs:314
 msgid "Level"
@@ -565,7 +565,7 @@ msgstr "Repère"
 msgid "Masking"
 msgstr "Masque"
 
-#: crates/core/src/commands.rs:16064
+#: crates/core/src/commands.rs:16215
 #: crates/core/src/schedule.rs:743
 msgid "Mass"
 msgstr "Volume"
@@ -595,8 +595,8 @@ msgstr "Lignes moyennes"
 msgid "Membrane"
 msgstr "Membrane"
 
-#: crates/core/src/commands.rs:5702
-#: crates/core/src/commands.rs:26041
+#: crates/core/src/commands.rs:5718
+#: crates/core/src/commands.rs:26192
 #: crates/core/src/curtain.rs:135
 #: crates/core/src/family.rs:3750
 #: crates/core/src/model.rs:8760
@@ -684,7 +684,7 @@ msgstr ""
 msgid "Panel"
 msgstr ""
 
-#: crates/core/src/commands.rs:3015
+#: crates/core/src/commands.rs:3031
 msgid "Paste"
 msgstr ""
 
@@ -738,9 +738,9 @@ msgstr "Porcelaine"
 msgid "Profile"
 msgstr ""
 
-#: crates/core/src/commands.rs:6150
-#: crates/core/src/commands.rs:6185
-#: crates/core/src/engine.rs:1473
+#: crates/core/src/commands.rs:6166
+#: crates/core/src/commands.rs:6201
+#: crates/core/src/engine.rs:1474
 #: crates/core/src/title_starters.rs:35
 #: crates/core/src/title_starters.rs:55
 #: crates/core/src/title_starters.rs:75
@@ -751,7 +751,7 @@ msgstr "Projet"
 msgid "Project no."
 msgstr ""
 
-#: crates/core/src/commands.rs:14034
+#: crates/core/src/commands.rs:14185
 msgid "Property Line"
 msgstr ""
 
@@ -802,7 +802,7 @@ msgstr ""
 msgid "Roof tiles"
 msgstr "Tuiles"
 
-#: crates/core/src/commands.rs:17441
+#: crates/core/src/commands.rs:17592
 msgid "Room"
 msgstr "Pièce"
 
@@ -848,8 +848,8 @@ msgstr "Chape"
 msgid "Seat Height"
 msgstr "Hauteur assise"
 
-#: crates/core/src/commands.rs:21803
-#: crates/core/src/commands.rs:27794
+#: crates/core/src/commands.rs:21954
+#: crates/core/src/commands.rs:27945
 #: crates/core/src/schedule.rs:721
 #: crates/core/src/schedule.rs:740
 msgid "Section"
@@ -1033,7 +1033,7 @@ msgstr "Bois"
 msgid "Title"
 msgstr ""
 
-#: crates/core/src/commands.rs:14076
+#: crates/core/src/commands.rs:14227
 msgid "Toposolid"
 msgstr ""
 
@@ -1073,7 +1073,7 @@ msgstr "Hauteur non délimitée"
 msgid "Unclassified"
 msgstr ""
 
-#: crates/core/src/commands.rs:22662
+#: crates/core/src/commands.rs:22813
 msgid "Unnamed"
 msgstr "Sans nom"
 
@@ -1107,7 +1107,7 @@ msgstr ""
 msgid "WC"
 msgstr "WC"
 
-#: crates/core/src/commands.rs:701
+#: crates/core/src/commands.rs:717
 msgid "Wall"
 msgstr "Mur"
 

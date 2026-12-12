@@ -210,7 +210,26 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     roof folding along its ridge and hips, its rounded end a fan of folds; the small roofs, sheds and flat roofs have clean
     outlines. Still to judge in review: flat pieces that are terraces and canopies, and a few faces that fold slightly
     where a corner took the height of a neighbouring plane.
-- **`scan_slabs {cloud, level, apply?}`.** Proposes a floor and a ceiling for the level's rooms. Where both faces were scanned, it also gives a slab thickness.
+- <a id="floors"></a>**`scan_floors {cloud, level?, spacing?, apply?, existing?}`.** The floors a scan shows on the levels
+  walls stand on (`scan_model/floors.rs`), after the walls are built.
+  - **What the walls close in.** Each level's walls rastered in 100 mm cells as thick as they are, gaps up to 1.2 m closed
+    (`SHUT`: doors, a wall not found); what the outside can't reach is closed in, and each piece of walls and what they
+    close in is a floor's candidate, 2 m² at least (`LEAST`).
+  - **Its height.** The most points' height within 300 mm of the level (`NEAR_LEVEL`, by 10 mm bins), so a level a little
+    off the floor the scan shows still finds it; the floor's points within 60 mm of that (`BAND`), its top built there
+    (`offset`).
+  - **Where the scan shows it.** A candidate the scan shows a floor over 15% of (`SEEN`) is proposed, sure from 50%. The
+    street outside, at the same height, is no floor: the walls close none of it in.
+  - **Its outline** along the walls' outer faces: the cells' outline simplified (150 mm, then 300 and 600 where laid along
+    the walls it crosses itself) and laid along the walls' directions (the longest's first), as a roof's is.
+  - **None where one stands.** A floor of the level over half of it, or a roof's underside from 600 under the level to 300
+    over it (the roof's deck the top storey's walls close in), and it is left out.
+  - **Building them.** `apply`, or `scan_accept {floors}` with the review's: a floor of the default type on its level, its
+    top at its height, existing as the rest.
+  - **On the first test project**, over the walls found on its four levels: three floors in under half a second, two on the
+    raised ground floor (181 and 311 m², 14 and 10 corners) and one on the upper (159 m²), each along the walls' outer
+    faces. The level at the street has walls but no floor seen inside, the third a roof over it.
+  - Still to come: openings in a floor (a stair's well), ceilings, and a slab's thickness where both its faces were scanned.
 - <a id="terrain"></a>**`scan_terrain {cloud, spacing?, apply?}`.** Finds the ground over the whole scan, as survey points
   a toposolid takes (`scan_model/terrain.rs`).
   - Each 500 mm cell's lowest point (`GROUND_CELL`), read in the same pass as each 100 mm cell's top.
@@ -336,7 +355,7 @@ agent can drive the same flow.
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
 - **The scan** placed in the project, picked at the top, and five steps: **1 Storeys**, **2 Walls** (on a level picked),
-  **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built) and **6 Check**.
+  **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built), **6 Floors** and **7 Check**.
 - **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
   which runs `scan_levels`, `scan_walls`, `scan_roofs` or `scan_terrain` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
@@ -359,6 +378,9 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   least sure first, kept or dropped as the rest; every plan draws those in its level's walls as bars across the wall as wide
   as they are, the 3D view each as the rectangle it would cut; picking a row centres on it. **Create N Doors and Windows**
   builds the kept with `scan_accept {openings}`.
+- **Floors** (Find Floors, `scan_floors`) lists each floor with its level, area, how much of it the scan shows and its
+  confidence; its level's plan draws its outline, the 3D view at its height; picking a row opens its level's plan centred on
+  it. **Create N Floors** builds the kept with `scan_accept {floors}`.
 - **Check** (Check Against the Scan, `scan_deviation`) says how much of the scan has the model near, its middle distance and
   the share in each band, and lists the elements off (most off first, how far, in front of the scan or behind it) and then
   the places the model lacks (the ground last). Its points are drawn coloured by distance: green within 10 mm, yellow 20,

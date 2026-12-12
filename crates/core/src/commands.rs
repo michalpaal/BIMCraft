@@ -470,7 +470,7 @@ pub static ALL: &[Command] = &[
         &[],
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
          [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?, terrain?, \
-         openings?: [opening as scan_openings gives it]} \
+         openings?: [opening as scan_openings gives it], floors?: [floor as scan_floors gives it]} \
          builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -485,7 +485,8 @@ pub static ALL: &[Command] = &[
          renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
          attached to it, listed in `attached`, unless `attach` is false. A roof with `pitched` true (and `heights`) is built sloping by `slopes` and `gables` where the model can slope \
          it so, else flat by its `heights`. `terrain` is the ground as scan_terrain replies it ({boundary, points, level}), built as it would build it; \
-         `openings` the doors and windows as scan_openings replies them ({wall, kind, offset, width, height, sill}), built after the walls",
+         `openings` the doors and windows as scan_openings replies them ({wall, kind, offset, width, height, sill}), built after the walls; \
+         `floors` the floors as scan_floors replies them ({level, boundary, offset})",
         scan_accept,
     ),
     edit(
@@ -549,6 +550,21 @@ pub static ALL: &[Command] = &[
          project's default type on the level nearest the ground's lowest, its flat top there, its top shaped by the \
          points), given the status existing as scan_accept does unless `existing` is false",
         scan_terrain,
+    ),
+    edit(
+        "scan_floors",
+        ui_msg!("Scan Floors"),
+        &[],
+        "{cloud, level?, spacing?, apply?, existing?} the floors a scan (`cloud`, the point cloud's id) shows on the levels \
+         walls stand on (or `level` alone, a name, id or GUID): what each level's walls close in (gaps up to 1.2 m in them \
+         closed: doors, a wall not found), where the scan, read `spacing` mm apart (50; 20 to 200), shows a floor (its height \
+         the most points' within 300 mm of the level, its points within 60 of that) over 15% of it at least, outlined along the walls' outer faces and laid along their directions; \
+         2 m² at least. Where a floor of the level or a roof's underside (from 600 under the level to 300 over it) stands \
+         already, none is proposed. Replies `floors` [{key, level, offset (its height over the level), boundary, \
+         area, seen (the share it shows a floor over), confidence, reasons}], least sure first. `apply` (true, or a list of keys) builds them as floors of the \
+         default type on their levels, their tops at their heights, existing as the rest (`existing`, true by default); \
+         scan_accept {floors} builds a review's",
+        scan_floors,
     ),
     edit(
         "scan_openings",
@@ -12500,6 +12516,131 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
 }
 
+/// The floors a scan shows on the levels walls stand on: `scan_floors`.
+fn scan_floors(s: &mut Session, p: &Value) -> R {
+    let c = "scan_floors";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", crate::scan_model::SPACING, 20.0, 200.0)?;
+    let only = match p.get("level") {
+        v if absent(v) => None,
+        _ => Some(level_param(c, &s.model, p, "level")?),
+    };
+    let apply: Option<Option<Vec<u64>>> = match p.get("apply") {
+        v if absent(v) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(None),
+        Some(Value::Array(keys)) => Some(Some(
+            keys.iter().map(|k| k.as_u64().ok_or_else(|| bad(c, format!("`apply`: {k} is no floor's key")))).collect::<Result<_, _>>()?,
+        )),
+        Some(v) => return Err(bad(c, format!("`apply` is true or a list of floors' keys, got {v}"))),
+        None => None,
+    };
+    let existing = flag_or(c, p, "existing", true)?;
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let m = Arc::clone(&s.model);
+    // The walls on each level, the floors standing on it, and the roofs.
+    let mut walls: BTreeMap<Guid, Vec<crate::scan_model::floors::WallPrint>> = BTreeMap::new();
+    let mut floors: BTreeMap<Guid, Vec<Vec<P2>>> = BTreeMap::new();
+    let mut roofs = Vec::new();
+    for (eid, e) in m.elements.iter() {
+        match e {
+            Element::Wall(w) if w.panel_of.is_none() && only.is_none_or(|l| l == w.level) => {
+                walls.entry(w.level).or_default().push(crate::scan_model::floors::WallPrint {
+                    id: *eid,
+                    start: [w.start.0, w.start.1],
+                    end: [w.end.0, w.end.1],
+                    thickness: m.thickness(w),
+                });
+            }
+            Element::Floor(f) => floors.entry(f.level).or_default().push(f.boundary.clone()),
+            Element::Roof(_) => roofs.push(*eid),
+            _ => {}
+        }
+    }
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let mut found: Vec<(Value, f64)> = Vec::new();
+    let mut key = 0u64;
+    for (level, prints) in &walls {
+        let Some(level_id) = m.elements.id(*level) else { continue };
+        let elevation = m.elevation(*level);
+        let (height, points) =
+            crate::scan_model::floors::floor_points(&m, &pc, prints, elevation, spacing, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+        let Some(height) = height else { continue };
+        for f in crate::scan_model::floors::find(prints, &points) {
+            let ring: Vec<P2> = f.boundary.iter().map(|q| P2(q[0], q[1])).collect();
+            let inner = inner_points(&ring);
+            let covered = |hit: &dyn Fn(P2) -> bool| inner.iter().filter(|q| hit(**q)).count() * 2 >= inner.len().max(1);
+            if covered(&|q| floors.get(level).into_iter().flatten().any(|b| geom::contains(b, q))) {
+                continue;
+            }
+            if covered(&|q| {
+                roofs.iter().any(|r| crate::walls::underside(&m, *r, q).is_some_and(|z| z >= elevation - 600.0 && z <= elevation + 300.0))
+            }) {
+                continue;
+            }
+            key += 1;
+            found.push((
+                json!({
+                    "key": key, "level": level_id,
+                    "boundary": f.boundary.iter().map(|q| [tenth(q[0]), tenth(q[1])]).collect::<Vec<_>>(),
+                    "area": tenth(f.area), "seen": (f.seen * 100.0).round() / 100.0,
+                    "confidence": (f.confidence * 100.0).round() / 100.0, "reasons": f.reasons,
+                    "offset": tenth(height - elevation),
+                }),
+                f.confidence,
+            ));
+        }
+    }
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let list: Vec<Value> = found.into_iter().map(|f| f.0).collect();
+    let mut out = json!({"levels": walls.len(), "floors": list});
+    if let Some(keys) = apply {
+        let mut made = Vec::new();
+        for f in list.iter().filter(|f| keys.as_ref().is_none_or(|k| f["key"].as_u64().is_some_and(|key| k.contains(&key)))) {
+            made.push(scan_floor(s, c, f)?);
+        }
+        if existing {
+            scan_existing(s, &made)?;
+        }
+        out["made"] = json!(made);
+    }
+    Ok(out)
+}
+
+/// Points inside `ring`, on a grid of five by five over its box, for asking what stands over it.
+fn inner_points(ring: &[P2]) -> Vec<P2> {
+    let (mut lo, mut hi) = (P2(f64::INFINITY, f64::INFINITY), P2(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for q in ring {
+        lo = P2(lo.0.min(q.0), lo.1.min(q.1));
+        hi = P2(hi.0.max(q.0), hi.1.max(q.1));
+    }
+    (0..5)
+        .flat_map(|i| {
+            (0..5).map(move |j| P2(lo.0 + (hi.0 - lo.0) * (f64::from(i) + 0.5) / 5.0, lo.1 + (hi.1 - lo.1) * (f64::from(j) + 0.5) / 5.0))
+        })
+        .filter(|q| geom::contains(ring, *q))
+        .collect()
+}
+
+/// A floor a scan showed, from `f` as `scan_floors` replies it ({level, boundary}): of the default type, its top at the
+/// level. Its id.
+fn scan_floor(s: &mut Session, c: &str, f: &Value) -> Result<u64, String> {
+    let level = f.get("level").filter(|v| !absent(Some(v))).ok_or_else(|| bad(c, format!("a floor's `level` is a level's id, got {f}")))?;
+    let boundary = f
+        .get("boundary")
+        .and_then(Value::as_array)
+        .filter(|b| b.len() >= 3 && b.len() <= MAX_POINTS)
+        .ok_or_else(|| bad(c, format!("a floor's `boundary` is 3 or more [x, y] mm, got {f}")))?;
+    let offset = f.get("offset").and_then(Value::as_f64).filter(|v| v.is_finite() && v.abs() <= 1000.0).unwrap_or(0.0);
+    let r = self::floor(s, &json!({"boundary": boundary, "level": level, "offset": offset}))?;
+    r["id"].as_u64().ok_or_else(|| bad(c, "the floor was not made"))
+}
+
 /// The doors and windows a scan shows in the model's walls: `scan_openings`.
 fn scan_openings(s: &mut Session, p: &Value) -> R {
     let c = "scan_openings";
@@ -13010,6 +13151,16 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
             };
             made.push(scan_column(s, at, (width, depth), angle, round, level_id, height)?);
         }
+    }
+    match p.get("floors") {
+        v if absent(v) => {}
+        Some(Value::Array(v)) if v.len() <= 10_000 => {
+            for f in v {
+                made.push(scan_floor(s, c, f)?);
+            }
+        }
+        Some(v) => return Err(bad(c, format!("`floors` is a list of floors as scan_floors gives them, at most 10000, got {v}"))),
+        None => {}
     }
     match p.get("openings") {
         v if absent(v) => {}
