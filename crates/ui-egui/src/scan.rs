@@ -400,6 +400,8 @@ pub(crate) struct ScanToModel {
     pub(crate) attach_walls: bool,
     /// Model the Whole Building, while it runs.
     pub(crate) auto: Option<Auto>,
+    /// The walls modelled already that the last Find Walls found standing off the scan.
+    pub(crate) modelled_off: Vec<Id>,
 }
 
 impl ScanToModel {
@@ -426,6 +428,7 @@ impl ScanToModel {
             replace_levels: false,
             attach_walls: true,
             auto: None,
+            modelled_off: Vec::new(),
         }
     }
 
@@ -437,7 +440,12 @@ impl ScanToModel {
 
     /// The rows of the step shown: how many, and each one's choice.
     fn choices(&self) -> Vec<Choice> {
-        match self.step {
+        self.choices_of(self.step)
+    }
+
+    /// The rows of `step`: each one's choice.
+    pub(crate) fn choices_of(&self, step: Step) -> Vec<Choice> {
+        match step {
             Step::Storeys => self.storeys.iter().map(|s| s.choice).collect(),
             Step::Walls => self.walls.iter().map(|w| w.choice).collect(),
             Step::Roofs => self.roofs.iter().map(|r| r.choice).collect(),
@@ -706,10 +714,38 @@ fn roof_kind(kind: &str) -> &'static str {
 
 fn choice_word(c: Choice) -> &'static str {
     match c {
-        Choice::Open => msg!("Open"),
-        Choice::Accept => msg!("Accept"),
-        Choice::Reject => msg!("Reject"),
+        Choice::Open => msg!("To review"),
+        Choice::Accept => msg!("Keep"),
+        Choice::Reject => msg!("Drop"),
         Choice::Made => msg!("Made"),
+    }
+}
+
+/// A small filled circle of `colour`, as the plan's and the 3D view's dots are: the font has no ●.
+fn dot(ui: &mut egui::Ui, colour: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, colour);
+}
+
+/// How sure a finder is of a row, in words: "85% sure".
+fn sure(confidence: f64) -> String {
+    tf("{}% sure", &[&format!("{:.0}", confidence * 100.0)])
+}
+
+/// What a step's tab says of it besides its name: running, how many rows are left to review, or all decided (✓).
+fn step_mark(d: &ScanToModel, step: Step) -> String {
+    if d.job.as_ref().is_some_and(|j| j.step == step) {
+        return " …".to_string();
+    }
+    if step == Step::Check {
+        return if d.check.is_some() { " ✓".to_string() } else { String::new() };
+    }
+    let c = d.choices_of(step);
+    let open = c.iter().filter(|c| **c == Choice::Open).count();
+    match (c.is_empty(), open) {
+        (true, _) => String::new(),
+        (false, 0) => " ✓".to_string(),
+        (false, n) => format!(" · {n}"),
     }
 }
 
@@ -785,13 +821,28 @@ impl BimApp {
                     d.height = (f(&r, "top") - f(&r, "base")).max(100.0);
                     d.current = (!d.walls.is_empty()).then_some(0);
                     let n = d.walls.len();
-                    d.message = Some((tf("{} walls found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                    let modelled = r["modelled"].as_array().cloned().unwrap_or_default();
+                    d.modelled_off = modelled.iter().filter(|m| m["snap"] == json!(true)).filter_map(|m| m["id"].as_u64()).collect();
+                    let mut text = tf("{} walls found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]);
+                    if !modelled.is_empty() {
+                        text.push(' ');
+                        text.push_str(&tf(
+                            "{} modelled already left out ({} of them off the scan).",
+                            &[&modelled.len().to_string(), &d.modelled_off.len().to_string()],
+                        ));
+                    }
+                    d.message = Some((text, false));
                 }
                 Step::Roofs => {
                     d.roofs = roof_rows(&r);
                     d.current = (!d.roofs.is_empty()).then_some(0);
                     let n = d.roofs.len();
                     d.message = Some((tf("{} roofs found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                }
+                Step::Terrain if r["terrain"].is_null() => {
+                    d.terrain = Vec::new();
+                    d.current = None;
+                    d.message = Some((t("The project has a toposolid already: none proposed.").to_string(), false));
                 }
                 Step::Terrain => {
                     d.terrain = terrain_rows(&r);
@@ -847,10 +898,10 @@ impl BimApp {
         }
     }
 
-    /// Snap to Scan: the walls selected put on the faces the scan shows of them, in one undo step.
-    pub(crate) fn scan_snap(&mut self, d: &mut ScanToModel) {
+    /// Snap to Scan: walls (those selected, or those modelled that stand off) put on the faces the scan shows of them, in one
+    /// undo step.
+    pub(crate) fn scan_snap(&mut self, d: &mut ScanToModel, ids: Vec<Id>) {
         let Some(cloud) = d.cloud else { return };
-        let ids: Vec<Id> = self.selection.iter().copied().filter(|id| self.session.model.wall(*id).is_some()).collect();
         if ids.is_empty() {
             return;
         }
@@ -913,7 +964,7 @@ impl BimApp {
         let Some((step, level)) = d.auto.as_mut().and_then(|a| a.queue.pop_front()) else {
             if let Some(a) = d.auto.take() {
                 let mut text = tf(
-                    "Whole building: {} made in {} s. What it was less sure of is left open in each step.",
+                    "Whole building: {} made in {} s. What it was less sure of is left to review in its step: the number on each tab.",
                     &[&a.made.to_string(), &a.since.elapsed().as_secs().to_string()],
                 );
                 for e in &a.errors {
@@ -1127,6 +1178,7 @@ impl BimApp {
         }
         let mut whole = false;
         let mut snap = false;
+        let mut snap_off = false;
         let mut open = true;
         let mut create = false;
         let mut find = None;
@@ -1136,6 +1188,8 @@ impl BimApp {
             .open(&mut open)
             .resizable(true)
             .default_width(560.0)
+            // Under the ribbon, over the palettes on the left: the plan and the ribbon stay in sight.
+            .default_pos(egui::pos2(ctx.content_rect().left() + 16.0, ctx.content_rect().top() + 190.0))
             .min_size(vec2(380.0, 120.0))
             .show(ctx, |ui| {
                 let m = Arc::clone(&self.session.model);
@@ -1149,27 +1203,34 @@ impl BimApp {
                         }
                     });
                 });
+                let running = d.auto.is_some();
                 ui.horizontal(|ui| {
-                    let running = d.auto.is_some();
+                    let primary = egui::Button::new(RichText::new(t("Model the Whole Building")).strong().color(Color32::WHITE))
+                        .fill(pal().accent);
                     if ui
-                        .add_enabled(d.cloud.is_some() && d.job.is_none() && !running, egui::Button::new(t("Model the Whole Building")))
-                        .on_hover_text(t("Runs every step in turn, builds what each is sure of (80% or more) and leaves the rest open for you to review; then checks the model against the scan."))
+                        .add_enabled(d.cloud.is_some() && d.job.is_none() && !running, primary)
+                        .on_hover_text(t("Runs every step in turn, builds what each is sure of (80% or more) and leaves the rest for you to review in its step; then checks the model against the scan. What is modelled already stays: only what is missing is added."))
+                        .on_disabled_hover_text(t("Pick a scan first."))
                         .clicked()
                     {
                         whole = true;
-                    }
-                    let walls = self.selection.iter().filter(|id| self.session.model.wall(**id).is_some()).count();
-                    if ui
-                        .add_enabled(d.cloud.is_some() && d.job.is_none() && !running && walls > 0, egui::Button::new(t("Snap Selected Walls to the Scan")))
-                        .on_hover_text(t("Puts the walls selected on the faces the scan shows of them: moved across, turned a little and as thick as the scan shows, the walls joined to them following."))
-                        .clicked()
-                    {
-                        snap = true;
                     }
                     if running {
                         ui.label(RichText::new(t("Modelling the whole building…")).color(pal().muted));
                     }
                 });
+                let fresh = [Step::Storeys, Step::Walls, Step::Roofs, Step::Terrain, Step::Openings, Step::Floors]
+                    .iter()
+                    .all(|s| d.choices_of(*s).is_empty())
+                    && d.check.is_none()
+                    && d.job.is_none();
+                if fresh {
+                    ui.label(
+                        RichText::new(t("Or go step by step: Find, then review each proposal on the plan (A keeps, R drops, N goes on), then Create. A step's tab counts what is left to review."))
+                            .small()
+                            .color(pal().muted),
+                    );
+                }
                 ui.horizontal(|ui| {
                     for (step, label) in [
                         (Step::Storeys, msg!("1 Storeys")),
@@ -1180,7 +1241,7 @@ impl BimApp {
                         (Step::Floors, msg!("6 Floors")),
                         (Step::Check, msg!("7 Check")),
                     ] {
-                        if ui.selectable_label(d.step == step, t(label)).clicked() && d.step != step {
+                        if ui.selectable_label(d.step == step, format!("{}{}", t(label), step_mark(&d, step))).clicked() && d.step != step {
                             d.step = step;
                             d.current = None;
                         }
@@ -1200,6 +1261,25 @@ impl BimApp {
                                 ui.selectable_value(&mut d.level, Some(*id), format!("{} ({})", l.name, m.units.with_unit(l.elevation)));
                             }
                         });
+                    });
+                    ui.horizontal(|ui| {
+                        let walls = self.selection.iter().filter(|id| self.session.model.wall(**id).is_some()).count();
+                        if ui
+                            .add_enabled(d.cloud.is_some() && d.job.is_none() && !running && walls > 0, egui::Button::new(t("Snap Selected Walls to the Scan")))
+                            .on_hover_text(t("Puts the walls selected on the faces the scan shows of them: moved across, turned a little and as thick as the scan shows, the walls joined to them following."))
+                            .on_disabled_hover_text(t("Select the walls to snap in a view first."))
+                            .clicked()
+                        {
+                            snap = true;
+                        }
+                        if !d.modelled_off.is_empty()
+                            && ui
+                                .add_enabled(d.job.is_none() && !running, egui::Button::new(tf("Snap {} Modelled Walls Off the Scan", &[&d.modelled_off.len().to_string()])))
+                                .on_hover_text(t("Walls modelled already that stand more than 20 mm off the faces the scan shows."))
+                                .clicked()
+                        {
+                            snap_off = true;
+                        }
                     });
                 }
                 match &d.job {
@@ -1242,18 +1322,18 @@ impl BimApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(tf(
-                                "{} proposed · {} open · {} kept",
+                                "{} proposed · {} to review · {} kept",
                                 &[&rows.to_string(), &open_n.to_string(), &kept.to_string()],
                             ))
                             .color(pal().muted),
                         );
                     });
                     ui.horizontal(|ui| {
-                        if ui.button(t("Accept (A)")).clicked() {
+                        if ui.button(t("Keep (A)")).clicked() {
                             d.decide(Some(Choice::Accept));
                             show = true;
                         }
-                        if ui.button(t("Reject (R)")).clicked() {
+                        if ui.button(t("Drop (R)")).clicked() {
                             d.decide(Some(Choice::Reject));
                             show = true;
                         }
@@ -1261,10 +1341,10 @@ impl BimApp {
                             d.decide(None);
                             show = true;
                         }
-                        if ui.button(t("Accept Sure (Shift+A)")).clicked() {
+                        if ui.button(t("Keep the Sure (Shift+A)")).clicked() {
                             d.accept_sure();
                         }
-                        if ui.button(t("Accept All")).clicked() {
+                        if ui.button(t("Keep All")).clicked() {
                             d.accept_all();
                         }
                     });
@@ -1298,12 +1378,12 @@ impl BimApp {
                         Step::Storeys => {
                             for (i, s) in d.storeys.iter().enumerate() {
                                 let text = format!(
-                                    "{}  ·  {} {}  ·  {} m²  ·  {:.0}%{}",
+                                    "{}  ·  {} {}  ·  {} m²  ·  {}{}",
                                     m.units.with_unit(s.elevation),
                                     t("height"),
                                     s.height.map_or_else(|| "?".to_string(), |h| m.units.with_unit(h)),
                                     s.area.round(),
-                                    s.confidence * 100.0,
+                                    sure(s.confidence),
                                     if s.level.is_some() { format!("  ·  {}", t("a level stands there")) } else { String::new() },
                                 );
                                 let row = ui.horizontal(|ui| {
@@ -1322,7 +1402,7 @@ impl BimApp {
                             for (i, w) in d.walls.iter().enumerate() {
                                 let text = match w.column {
                                     Some(k) => format!(
-                                        "#{}  {} {}  ·  {:.0}%",
+                                        "#{}  {} {}  ·  {}",
                                         w.key,
                                         t("Column"),
                                         if k.round {
@@ -1330,17 +1410,17 @@ impl BimApp {
                                         } else {
                                             format!("{} × {}", m.units.with_unit(w.length), m.units.with_unit(w.thickness))
                                         },
-                                        w.confidence * 100.0,
+                                        sure(w.confidence),
                                     ),
                                     None => format!(
-                                        "#{}  {}  ·  {} {}  ·  {} {}  ·  {:.0}%",
+                                        "#{}  {}  ·  {} {}  ·  {} {}  ·  {}",
                                         w.key,
                                         m.units.with_unit(w.length),
                                         t("thick"),
                                         m.units.with_unit(w.thickness),
                                         w.faces,
                                         t(if w.faces == 1 { msg!("face") } else { msg!("faces") }),
-                                        w.confidence * 100.0,
+                                        sure(w.confidence),
                                     ),
                                 };
                                 let row = ui.horizontal(|ui| {
@@ -1376,7 +1456,7 @@ impl BimApp {
                                 if !r.folds.is_empty() {
                                     text.push_str(&format!("  ·  {} {}", r.folds.len(), t("folds")));
                                 }
-                                text.push_str(&format!("  ·  {:.0}%", r.confidence * 100.0));
+                                text.push_str(&format!("  ·  {}", sure(r.confidence)));
                                 let row = ui.horizontal(|ui| {
                                     ui.label(RichText::new(t(choice_word(r.choice))).color(ink(r.choice, r.confidence)).strong());
                                     ui.selectable_label(d.current == Some(i), text)
@@ -1433,7 +1513,7 @@ impl BimApp {
                                 if !o.door {
                                     text.push_str(&format!("  ·  {} {}", t("sill"), m.units.with_unit(o.sill)));
                                 }
-                                text.push_str(&format!("  ·  {} {}  ·  {:.0}%", t("wall"), o.wall, o.confidence * 100.0));
+                                text.push_str(&format!("  ·  {} {}  ·  {}", t("wall"), o.wall, sure(o.confidence)));
                                 let row = ui.horizontal(|ui| {
                                     ui.label(RichText::new(t(choice_word(o.choice))).color(ink(o.choice, o.confidence)).strong());
                                     ui.selectable_label(d.current == Some(i), text)
@@ -1456,13 +1536,13 @@ impl BimApp {
                             for (i, o) in d.floors.iter().enumerate() {
                                 let level = levels.iter().find(|l| l.0 == o.level).map_or_else(String::new, |l| l.1.name.clone());
                                 let text = format!(
-                                    "#{}  {}  ·  {} m²  ·  {} {:.0}%  ·  {:.0}%",
+                                    "#{}  {}  ·  {} m²  ·  {} {:.0}%  ·  {}",
                                     o.key,
                                     level,
                                     o.area.round(),
                                     t("floor seen over"),
                                     o.seen * 100.0,
-                                    o.confidence * 100.0,
+                                    sure(o.confidence),
                                 );
                                 let row = ui.horizontal(|ui| {
                                     ui.label(RichText::new(t(choice_word(o.choice))).color(ink(o.choice, o.confidence)).strong());
@@ -1488,6 +1568,19 @@ impl BimApp {
                                     .strong(),
                                 );
                                 ui.label(RichText::new(bands.join("  ·  ")).color(pal().muted));
+                                // What the colours on the plan and in 3D say.
+                                ui.horizontal_wrapped(|ui| {
+                                    for (d, words) in [
+                                        (Some(5.0), msg!("within 10 mm")),
+                                        (Some(15.0), msg!("within 20 mm")),
+                                        (Some(40.0), msg!("within 50 mm")),
+                                        (Some(100.0), msg!("farther")),
+                                        (None, msg!("the model lacks it")),
+                                    ] {
+                                        dot(ui, distance_ink(d));
+                                        ui.label(RichText::new(t(words)).small());
+                                    }
+                                });
                                 if c.rows.is_empty() {
                                     ui.label(t("Nothing off and nothing missing."));
                                 }
@@ -1515,7 +1608,7 @@ impl BimApp {
                                     };
                                     let colour = if r.id.is_some() { distance_ink(Some(r.median)) } else { distance_ink(None) };
                                     let row = ui.horizontal(|ui| {
-                                        ui.label(RichText::new("●").color(colour));
+                                        dot(ui, colour);
                                         ui.selectable_label(d.current == Some(i), text)
                                     });
                                     if row.inner.clicked() {
@@ -1556,7 +1649,12 @@ impl BimApp {
             self.scan_auto_start(&mut d);
         }
         if snap {
-            self.scan_snap(&mut d);
+            let ids: Vec<Id> = self.selection.iter().copied().filter(|id| self.session.model.wall(*id).is_some()).collect();
+            self.scan_snap(&mut d, ids);
+        }
+        if snap_off {
+            let ids = std::mem::take(&mut d.modelled_off);
+            self.scan_snap(&mut d, ids);
         }
         if create {
             self.scan_create(&mut d);

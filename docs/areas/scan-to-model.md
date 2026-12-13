@@ -331,6 +331,30 @@ shown.
 The long commands run on a session of their own with progress and Cancel, as `rebuild_index_ahead` does
 (`engine.rs`). The window takes their result back as one step.
 
+## <a id="modelled"></a>A project modelled in part
+
+Every finder leaves out what the model holds, so a scan can complete a project drawn by hand or brought in from elsewhere,
+and running a step or the whole building twice builds nothing twice (`again: true` proposes as if nothing stood):
+
+| Step | Left out |
+|---|---|
+| `scan_levels` | an elevation where a level stands: said as that `level` |
+| `scan_walls` | a wall where a wall stands along it (10° at most, their bodies touching, over half the storey's height at least): `dropped` as `modelled already`; where one stands along part of it, the rest proposed (500 mm at least); a column where one stands; `modelled` lists the walls met, with `off` and `snap` (more than 20 mm off) |
+| `scan_roofs` | a roof where the model's roofs stand over half of it: `modelled` lists them |
+| `scan_floors` | a floor where a floor of the level or a roof's underside stands over half of it |
+| `scan_openings` | a gap where a door or a window stands |
+| `scan_terrain` | everything, where a toposolid stands: `terrain` null, `modelled` lists them |
+
+The pure part is `scan_model/existing.rs`: a proposal's stretches no wall covers, and a column standing where one does.
+`scan_building` counts what it left out by step (`modelled`) and lists the walls modelled off the scan (`off`), or puts
+them on it with `snap`. A split level's walls are not each other's: a wall covers a proposal only over half the storey's
+height, so a lower storey's walls rising into a half storey beside it leave that storey's walls proposed.
+
+- **On the first test project**, the whole building built (117 walls, 4 roofs, 3 floors, 10 doors, 15 windows, the
+  ground), then 39 walls and a roof deleted and the whole building run again: in 16.5 s it built 111 walls, the roof,
+  and the doors and windows the deleted walls took with them, with no wall twice; the six walls missing were left to
+  review (under 80% sure this time), and the ground was left as it was.
+
 ## Where proposals live: a design option
 
 `apply` can put what it builds into a **design option set** called "Scan to model". Each run adds an option (`option` command,
@@ -381,18 +405,25 @@ agent can drive the same flow.
 
 Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the views, so the plan stays free to pan and zoom:
 
-- **Snap Selected Walls to the Scan**, beside it, runs `scan_snap` on the walls selected, in one undo step, and says how
-  many moved, how many fit already and how many it left.
-- **Model the Whole Building**, a button over the steps, runs them in turn, each found on a thread of its own as its Find
+- **It opens** under the ribbon over the palettes on the left, so the plan and the ribbon stay in sight. Before any step has
+  run it says how to go step by step: Find, then review on the plan (A keeps, R drops, N goes on), then Create.
+- **Model the Whole Building**, the window's one coloured button, over the steps, runs them in turn, each found on a thread of its own as its Find
   button would: the storeys, then each level's walls lowest first, the roofs, the floors, the doors and windows and the
   ground, building what each is sure of (Shift+A, then Create) before the next, and at the end the Check. What it was less
-  sure of stays open in its step for review; a step that fails is said at the end and the rest go on; Cancel stops it.
+  sure of stays in its step to review; a step that fails is said at the end and the rest go on; Cancel stops it. In a
+  project modelled in part it adds only what is missing (below).
+- **Each step's tab** says how it stands: `…` while it reads, `· 3` with three proposals left to review, `✓` when every
+  one is decided or built (the Check once it has measured).
+- **The Walls step** has **Snap Selected Walls to the Scan** (grey, with why, until walls are selected), which runs `scan_snap`
+  on them in one undo step and says how many moved, how many fit already and how many it left; and, after Find Walls has
+  met walls modelled more than 20 mm off the scan, **Snap N Modelled Walls Off the Scan**.
 - **The scan** placed in the project, picked at the top, and five steps: **1 Storeys**, **2 Walls** (on a level picked),
   **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built), **6 Floors** and **7 Check**.
 - **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
   which runs `scan_levels`, `scan_walls`, `scan_roofs` or `scan_terrain` on a session of its own and never applies), with the stage, a bar and Cancel.
-- **The list** is sorted least sure first, each row with what was said of it (Open, Accept, Reject, Made), its length,
-  thickness, faces and confidence, and its reasons under it. The Walls step lists the columns `scan_walls` found among the
+- **The list** is sorted least sure first, each row with what was said of it (To review, Keep, Drop, Made), its length,
+  thickness, faces and how sure the finder is ("85% sure"), and its reasons under it; the buttons say Keep (A), Drop (R),
+  Next (N), Keep the Sure (Shift+A) and Keep All. The Walls step lists the columns `scan_walls` found among the
   walls, each row saying Column with its size (or Ø across), kept and built as the walls are. The Roofs step lists each roof's
   kind, area, eaves, slope, folds and confidence.
 - **The plan** of the walls' level draws each proposal as thick as proposed (a column as its rectangle or its circle): blue at

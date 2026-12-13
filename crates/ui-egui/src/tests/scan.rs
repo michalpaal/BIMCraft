@@ -114,13 +114,13 @@ fn scan_to_model_proposes_storeys_and_walls_and_builds_the_kept_ones_in_one_step
     assert!(d.walls.iter().all(|w| (w.thickness - 200.0).abs() <= 20.0 && w.choice == Choice::Open), "{:?}", d.walls);
     assert_eq!(walls(&h), before);
     // One dropped, one left, the sure rest kept.
-    press(&mut h, "Reject (R)");
+    press(&mut h, "Drop (R)");
     press(&mut h, "Next (N)");
-    press(&mut h, "Accept Sure (Shift+A)");
+    press(&mut h, "Keep the Sure (Shift+A)");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert!(d.walls.iter().any(|w| w.choice == Choice::Accept), "{:?}", d.walls);
     // Accept All keeps every one still open; the one dropped stays dropped.
-    press(&mut h, "Accept All");
+    press(&mut h, "Keep All");
     let d = h.state().scan_to_model.as_ref().unwrap();
     let kept = d.walls.iter().filter(|w| w.choice == Choice::Accept).count();
     assert_eq!(d.walls.iter().filter(|w| w.choice == Choice::Reject).count(), 1, "{:?}", d.walls);
@@ -214,7 +214,7 @@ fn scan_to_model_lists_a_column_among_the_walls_and_builds_it_with_them() {
     assert!((column.length - 300.0).abs() <= 30.0 && (column.thickness - 300.0).abs() <= 30.0, "{column:?}");
     assert!(h.query_all_by_label_contains("Column").next().is_some(), "the row says what it is");
     let before = walls(&h);
-    press(&mut h, "Accept All");
+    press(&mut h, "Keep All");
     press(&mut h, "Create 5 Walls and Columns");
     let columns = h.state().session.model.elements.iter().filter(|(_, e)| matches!(e, Element::Column(_))).count();
     assert_eq!(columns, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
@@ -344,7 +344,7 @@ fn scan_to_model_proposes_the_roofs_shows_them_on_the_plan_and_builds_the_kept_o
         h.run();
     }
     // Kept and built, one undo step.
-    press(&mut h, "Accept (A)");
+    press(&mut h, "Keep (A)");
     // The walls under them are attached unless that's ticked off.
     assert!(h.query_by_label("Attach the walls under them").is_some());
     assert!(h.state().scan_to_model.as_ref().unwrap().attach_walls);
@@ -388,7 +388,7 @@ fn scan_to_model_finds_the_ground_draws_its_outline_on_the_plan_and_builds_it_as
         h.state_mut().open_sheet(Sheet::Plan(plan));
         h.run();
     }
-    press(&mut h, "Accept (A)");
+    press(&mut h, "Keep (A)");
     press(&mut h, "Create Terrain");
     assert_eq!(toposolids(&h), 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
     assert_eq!(h.state().scan_to_model.as_ref().unwrap().terrain[0].choice, Choice::Made);
@@ -428,7 +428,7 @@ fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and
     assert!(c.rows.iter().any(|r| r.id.is_none() && r.min[1] > 3500.0 && r.kind == "other"), "{:?}", c.rows);
     assert!(c.rows.iter().any(|r| r.id.is_none() && r.kind == "flat"), "the floor and the ceiling: {:?}", c.rows);
     // Nothing to accept here: the keys and Create are not offered.
-    assert!(h.query_by_label("Accept All").is_none());
+    assert!(h.query_by_label("Keep All").is_none());
     // A pick of its row selects it.
     h.get_by_label_contains(&format!("Wall {south}")).click();
     h.run();
@@ -467,7 +467,7 @@ fn scan_to_model_finds_a_door_in_a_wall_built_draws_it_and_builds_it_when_kept()
     assert_eq!(d.openings.len(), 1, "{:?} {:?}", d.openings, d.message);
     let o = &d.openings[0];
     assert!(o.door && (o.width - 900.0).abs() <= 60.0 && (o.height - 2100.0).abs() <= 60.0, "{o:?}");
-    press(&mut h, "Accept (A)");
+    press(&mut h, "Keep (A)");
     press(&mut h, "Create 1 Doors and Windows");
     let doors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Door(_))).count();
     assert_eq!(doors, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
@@ -496,7 +496,7 @@ fn scan_to_model_finds_the_floor_the_walls_close_in_and_builds_it_when_kept() {
     assert_eq!(d.floors.len(), 1, "{:?} {:?}", d.floors, d.message);
     let f = &d.floors[0];
     assert!(f.boundary.len() == 4 && (f.area - 6.4 * 4.4).abs() < 1.5 && f.seen > 0.8, "{f:?}");
-    press(&mut h, "Accept (A)");
+    press(&mut h, "Keep (A)");
     press(&mut h, "Create 1 Floors");
     let floors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Floor(_))).count();
     assert_eq!(floors, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
@@ -547,9 +547,77 @@ fn snap_selected_walls_to_the_scan_puts_a_wall_drawn_off_on_the_faces_the_scan_s
     press(&mut h, "Scan to Model");
     h.state_mut().selection = vec![id];
     h.run();
+    press(&mut h, "2 Walls");
     press(&mut h, "Snap Selected Walls to the Scan");
     let w = h.state().session.model.wall(id).unwrap().clone();
     assert!((w.start.1 + 100.0).abs() < 5.0 && (w.end.1 + 100.0).abs() < 5.0, "{:?} {:?}", w.start, w.end);
     let (text, error) = h.state().scan_to_model.as_ref().unwrap().message.clone().unwrap();
     assert!(!error && text.starts_with("Snapped to the scan: 1 moved"), "{text}");
+}
+
+/// Scan to Model's window over the plan, its Walls step with the room's walls proposed and its Check step after the
+/// whole building, in the three looks, to look at: run with `BIMCRAFT_SCAN_UI_DUMP` a folder.
+#[test]
+fn scan_to_model_in_three_looks() {
+    let Ok(folder) = std::env::var("BIMCRAFT_SCAN_UI_DUMP") else { return };
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, dark, light_canvas) in [("light", false, false), ("dark", true, false), ("dark-ui-light-canvas", true, true)] {
+        let mut h = app("");
+        h.ctx.set_theme(if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
+        h.state_mut().light_canvas = light_canvas;
+        h.set_size(vec2(1600., 1000.));
+        h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+        h.run();
+        press(&mut h, "Insert");
+        press(&mut h, "Scan to Model");
+        press(&mut h, "2 Walls");
+        press(&mut h, "Find Walls");
+        wait(&mut h);
+        press(&mut h, "Next (N)");
+        h.run();
+        let save = |h: &mut Harness<BimApp>, what: &str| {
+            h.render().unwrap().save(std::path::Path::new(&folder).join(format!("scan-{what}-{name}.png"))).unwrap();
+        };
+        save(&mut h, "walls");
+        h.get_by_label("Model the Whole Building").click();
+        for _ in 0..1200 {
+            h.step();
+            if h.state().scan_to_model.as_ref().is_some_and(|d| d.auto.is_none() && d.job.is_none()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        h.run();
+        save(&mut h, "check");
+    }
+}
+
+#[test]
+fn find_walls_in_a_room_modelled_in_part_leaves_its_walls_out_counts_what_is_left_on_the_tab_and_snaps_the_one_off() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    // The south wall (faces at y 0 and -200) modelled 50 mm north of where it stands, the rest not.
+    let r = h
+        .state_mut()
+        .session
+        .execute("scan_accept", &json!({"walls": [{"from": [-100, -50], "to": [6100, -50], "thickness": 200}], "height": 2700}))
+        .unwrap();
+    let id = r["made"][0].as_u64().unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "2 Walls");
+    press(&mut h, "Find Walls");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.walls.len(), 3, "{:?} {:?}", d.walls, d.message);
+    let (text, _) = d.message.clone().unwrap();
+    assert!(text.contains("1 modelled already left out (1 of them off the scan)"), "{text}");
+    assert_eq!(d.modelled_off, vec![id]);
+    // The tab counts the three left to review.
+    assert!(h.query_by_label("2 Walls · 3").is_some(), "the tab's count");
+    press(&mut h, "Snap 1 Modelled Walls Off the Scan");
+    let w = h.state().session.model.wall(id).unwrap().clone();
+    assert!((w.start.1 + 100.0).abs() < 5.0 && (w.end.1 + 100.0).abs() < 5.0, "{:?} {:?}", w.start, w.end);
+    assert!(h.query_by_label("Snap 1 Modelled Walls Off the Scan").is_none());
 }

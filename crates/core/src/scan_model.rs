@@ -9,6 +9,7 @@ use crate::model::{Model, PointCloud};
 use crate::progress::Progress;
 
 pub mod deviation;
+pub mod existing;
 pub mod floors;
 pub mod openings;
 pub mod roofs;

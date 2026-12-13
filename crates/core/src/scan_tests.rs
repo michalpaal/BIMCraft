@@ -1420,3 +1420,63 @@ fn scan_snap_meets_two_walls_snapped_at_their_corner_where_their_new_lines_cross
     assert!(c.0.abs() < 3.0 && c.1.abs() < 3.0, "{c:?}");
     assert!(b.1.abs() < 3.0 && d.0.abs() < 3.0, "{b:?} {d:?}");
 }
+
+#[test]
+fn scan_walls_leaves_out_what_is_modelled_already_and_proposes_the_rest_of_a_wall_modelled_along_part_of_it() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "modelled", 20.0, true);
+    let ground = s.model.levels()[0].0;
+    // The south wall modelled whole, 40 mm off; the west wall along its southern half only.
+    let r = run(
+        &mut s,
+        "scan_accept",
+        json!({"walls": [{"from": [-150, -110], "to": [10150, -110], "thickness": 300}, {"from": [-150, -150], "to": [-150, 4000], "thickness": 300}], "height": 2800}),
+    );
+    let (south, west) = (r["made"][0].as_u64().unwrap(), r["made"][1].as_u64().unwrap());
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    assert!(wall_along(&walls, [-150.0, -150.0], [10150.0, -150.0], 60.0).is_none(), "{walls:#?}");
+    assert!(r["dropped"].as_array().unwrap().iter().any(|d| d["why"] == json!("modelled already")), "{}", r["dropped"]);
+    // The west wall's northern part only.
+    let rest =
+        wall_along(&walls, [-150.0, 4000.0], [-150.0, 8150.0], 150.0).unwrap_or_else(|| panic!("no rest of the west wall: {walls:#?}"));
+    assert!(rest.from[1].min(rest.to[1]) > 3500.0, "{rest:?}");
+    assert_eq!(walls.len(), 5, "{walls:#?}");
+    // The walls standing there said, the south one off enough to snap.
+    let modelled = r["modelled"].as_array().unwrap();
+    let off = |id: u64| modelled.iter().find(|m| m["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("{id} not in {modelled:?}"));
+    assert!((off(south)["off"].as_f64().unwrap().abs() - 40.0).abs() < 25.0 && off(south)["snap"] == json!(true), "{modelled:?}");
+    assert_eq!(off(west)["snap"], json!(false), "{modelled:?}");
+    // `again`: all six, as if nothing stood.
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground, "again": true}));
+    assert_eq!(proposed(&r).len(), 6, "{r}");
+}
+
+#[test]
+fn scan_building_completes_a_flat_modelled_in_part_leaving_its_walls_and_roof_and_snapping_the_one_off_when_asked() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "completes", 20.0, true);
+    // The whole building once, then two of its walls taken away and one moved 40 mm off: modelled in part.
+    let first = run(&mut s, "scan_building", json!({"cloud": id, "terrain": false}));
+    let wall_ids: Vec<u64> =
+        s.model.elements.iter().filter(|(_, e)| matches!(e, crate::model::Element::Wall(_))).map(|(id, _)| *id).collect();
+    let roofs = s.model.elements.values().filter(|e| matches!(e, crate::model::Element::Roof(_))).count();
+    let walls_before = wall_ids.len();
+    assert!(walls_before >= 6, "{first}");
+    run(&mut s, "delete", json!({"ids": [wall_ids[0], wall_ids[1]]}));
+    let moved = wall_ids[2];
+    let w = s.model.wall(moved).unwrap().clone();
+    let d = w.end - w.start;
+    let by = crate::geom::P2(-d.1, d.0) * (40.0 / d.length());
+    run(&mut s, "move", json!({"ids": [moved], "by": [by.0, by.1]}));
+    // Again: only the two taken away come back; the roof is not built twice; the moved wall said, then snapped.
+    let r = run(&mut s, "scan_building", json!({"cloud": id, "terrain": false}));
+    let walls_now = s.model.elements.values().filter(|e| matches!(e, crate::model::Element::Wall(_))).count();
+    assert_eq!(walls_now, walls_before, "{r}");
+    assert_eq!(s.model.elements.values().filter(|e| matches!(e, crate::model::Element::Roof(_))).count(), roofs, "{r}");
+    assert!(r["off"].as_array().unwrap().contains(&json!(moved)), "{r}");
+    assert!(r["walls"].as_array().unwrap().iter().any(|l| l["modelled"].as_u64().unwrap_or(0) > 0), "{r}");
+    run(&mut s, "undo", json!({}));
+    let r = run(&mut s, "scan_building", json!({"cloud": id, "terrain": false, "snap": true}));
+    assert!(r["snapped"].as_u64().unwrap_or(0) >= 1, "{r}");
+}

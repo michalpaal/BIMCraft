@@ -493,7 +493,7 @@ pub static ALL: &[Command] = &[
         "scan_walls",
         ui_msg!("Scan Walls"),
         &[],
-        "{cloud, level?, band?: [lo, hi], spacing?, min_length?, apply?, existing?} finds the walls of a storey in a scan (`cloud`, the \
+        "{cloud, level?, band?: [lo, hi], spacing?, min_length?, apply?, existing?, again?} finds the walls of a storey in a scan (`cloud`, the \
          point cloud's id) on `level` (the lowest unless given): the faces standing between `lo` and `hi` mm over the level (by \
          default from 2150, over the doors, to 100 under the ceiling the scan shows, where walls run unbroken over doors and \
          windows and over the furniture), read `spacing` mm apart (20; 5 to 100), each `min_length` mm long at least (500), \
@@ -507,14 +507,19 @@ pub static ALL: &[Command] = &[
          across), `points`, `confidence` and `reasons`. It changes nothing unless `apply` is true (every wall and column) or a \
          list of keys: then each becomes a wall from the level to the top, of a type as thick (one of the project's within 3 \
          mm, or a new `Scan <thickness>`), or a column as tall, listed in `made`, all in one step What it builds stood before the work: with two phases or more it is given the status existing (as the \
-         renovation palette gives it), whatever phase is drawn, unless `existing` is false",
+         renovation palette gives it), whatever phase is drawn, unless `existing` is false. \
+         What the model holds already is left out, unless `again`: a wall found where a wall stands (along it, 10° at most, \
+         their bodies touching, over half the storey's height at least) goes to `dropped` as `modelled already`, one where a wall stands along part of it is proposed \
+         for the rest (500 mm at least), a column where one stands is left out; `modelled` lists the walls standing there \
+         [{id, off (mm, how far its centre line stands to the found wall's left), snap (off by more than 20 mm: scan_snap \
+         would move it)}]",
         scan_walls,
     ),
     edit(
         "scan_roofs",
         ui_msg!("Scan Roofs"),
         &[],
-        "{cloud, spacing?, min_area?, apply?, existing?, attach?} finds the roofs in a scan (`cloud`, the point cloud's id): its top seen from \
+        "{cloud, spacing?, min_area?, apply?, existing?, attach?, again?} finds the roofs in a scan (`cloud`, the point cloud's id): its top seen from \
          above in cells of 100 mm, read `spacing` mm apart (50; 20 to 200), where it stands 2.2 m over the ground and faces up, \
          split into planes of `min_area` m² at least (2; 0.5 to 1000), the planes meeting without a step joined into roofs. \
          Replies `roofs`, each with its `key`, `kind` (flat, shed, gable, hip or complex), its eaves' outline `boundary` \
@@ -533,14 +538,15 @@ pub static ALL: &[Command] = &[
          a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
          scan's is, listed in `made`, all in one step What it builds stood before the work: with two phases or more it is given the status existing (as the \
          renovation palette gives it), whatever phase is drawn, unless `existing` is false. The walls a roof it builds stands over and that reach up to it (a gable's end, a wall across) get their tops \
-         attached to it, listed in `attached`, unless `attach` is false",
+         attached to it, listed in `attached`, unless `attach` is false. A roof found where the model's roofs stand over half \
+         of it at least is left out unless `again`, the roofs standing there listed in `modelled`",
         scan_roofs,
     ),
     edit(
         "scan_terrain",
         ui_msg!("Scan Terrain"),
         &[],
-        "{cloud, spacing?, apply?, existing?} finds the ground in a scan (`cloud`, the point cloud's id), read `spacing` mm \
+        "{cloud, spacing?, apply?, existing?, again?} finds the ground in a scan (`cloud`, the point cloud's id), read `spacing` mm \
          apart (50; 20 to 200): each 500 mm cell's lowest point, left out where it is a roof nothing is seen under (the \
          roofs scan_roofs would find) or stands more than 300 mm over the ground round it, the ground rising at most 0.3 \
          (a car, a tree's crown, a wall's top); the rest thinned to at most 1500 survey points, one for each cell 1 m wide \
@@ -548,14 +554,15 @@ pub static ALL: &[Command] = &[
          `above`), the survey cells' width (`cell`), the ground's lowest and highest (`ground`) and `terrain` {boundary, \
          points: [[x, y, z], …], level}: the toposolid scan_accept builds. With `apply`, builds it now (a toposolid of the \
          project's default type on the level nearest the ground's lowest, its flat top there, its top shaped by the \
-         points), given the status existing as scan_accept does unless `existing` is false",
+         points), given the status existing as scan_accept does unless `existing` is false. Where the project has a \
+         toposolid already it reads nothing, unless `again`: `terrain` is null and `modelled` lists them",
         scan_terrain,
     ),
     edit(
         "scan_building",
         ui_msg!("Scan Whole Building"),
         &[],
-        "{cloud, sure?, terrain?, existing?} models a whole building from a scan (`cloud`, the point cloud's id) in one step, \
+        "{cloud, sure?, terrain?, existing?, snap?} models a whole building from a scan (`cloud`, the point cloud's id) in one step, \
          building what each finder is `sure` of (a confidence of 0.8 or more by default, 0 to 1) and leaving the rest for a \
          review: the storeys (scan_levels); on each level, lowest first, its walls and columns (scan_walls), as tall as its \
          storey; the roofs (scan_roofs, the walls under them attached); the floors (scan_floors); the doors and windows \
@@ -564,7 +571,9 @@ pub static ALL: &[Command] = &[
          each step, how many it found and `made` (for walls, each level's), `left`: the proposals it was less sure of, as \
          their finders reply them, by step (`levels`, `walls` with each one's `level`, `columns`, `roofs`, `floors`, \
          `openings`), which scan_accept builds after a review; and `deviation` ({coverage, median, bands, off}). A step that \
-         fails is said in `errors` and the rest go on",
+         fails is said in `errors` and the rest go on. In a project modelled in part it completes what is there: each \
+         finder leaves out what the model holds (`modelled`, counted by step), and the walls modelled that stand more \
+         than 20 mm off the scan are listed in `off`, or with `snap` put on it (scan_snap; `snapped`, how many moved)",
         scan_building,
     ),
     edit(
@@ -12197,7 +12206,10 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
     if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
         let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
     }
-    let found = crate::scan_model::walls(&s.model, &pc, base, band, spacing, min_length, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let mut found =
+        crate::scan_model::walls(&s.model, &pc, base, band, spacing, min_length, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let again = flag_or(c, p, "again", false)?;
+    let modelled = if again { Vec::new() } else { scan_modelled(&s.model, &mut found, min_length) };
     let round = |v: f64| v.round() + 0.0;
     let walls: Vec<Value> = found
         .walls
@@ -12238,6 +12250,7 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
             "open": (w.open * 100.0).round() / 100.0,
             "why": w.dropped,
         })).collect::<Vec<Value>>(),
+        "modelled": modelled,
         "columns": found.columns.iter().enumerate().map(|(i, k)| json!({
             "key": found.walls.len() + i + 1,
             "at": [round(k.at[0]), round(k.at[1])],
@@ -12299,7 +12312,26 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
     if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
         let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
     }
-    let found = crate::scan_model::roofs::roofs(&s.model, &pc, spacing, min_area, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let mut found = crate::scan_model::roofs::roofs(&s.model, &pc, spacing, min_area, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    // A roof found where the model has one over at least half of it is left out, unless `again`.
+    let mut modelled: BTreeSet<Id> = BTreeSet::new();
+    if !flag_or(c, p, "again", false)? {
+        let standing: Vec<Id> = s.model.elements.iter().filter(|(_, e)| matches!(e, Element::Roof(_))).map(|(id, _)| *id).collect();
+        if !standing.is_empty() {
+            let m = &s.model;
+            found.roofs.retain(|r| {
+                let inner = inner_points(&r.boundary.iter().map(|q| P2(q[0], q[1])).collect::<Vec<_>>());
+                let over: Vec<Id> =
+                    inner.iter().filter_map(|q| standing.iter().copied().find(|id| walls::underside(m, *id, *q).is_some())).collect();
+                let covered = over.len() * 2 >= inner.len().max(1);
+                let under: BTreeSet<Id> = over.into_iter().collect();
+                if covered {
+                    modelled.extend(under);
+                }
+                !covered
+            });
+        }
+    }
     let round = |v: f64| v.round() + 0.0;
     let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
     // The roof type they'd be built of, and how far its top lies over its underside at a slope.
@@ -12368,7 +12400,8 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
             json!({"boundary": r.boundary, "eave": round(r.eave), "area": tenth(r.area), "kind": r.kind, "lit": r.lit.map(round), "why": r.reasons.last()})
         })
         .collect();
-    let mut out = json!({"cloud": id, "ground": round(found.ground), "cells": found.cells, "roofs": roofs, "dropped": dropped});
+    let mut out =
+        json!({"cloud": id, "ground": round(found.ground), "cells": found.cells, "roofs": roofs, "dropped": dropped, "modelled": modelled});
     if let Some(keys) = apply {
         let most = found.roofs.len();
         if let Some(keys) = &keys
@@ -12540,6 +12573,61 @@ fn scan_column(s: &mut Session, at: [f64; 2], size: (f64, f64), angle: f64, roun
     };
     let r = column(s, &json!({"at": at, "type": name, "angle": angle, "level": level, "height": height}))?;
     r["id"].as_u64().ok_or_else(|| bad("scan_accept", "the column was not made"))
+}
+
+/// How far a wall modelled may stand from the scan's and be left as it is, mm: farther, and Snap to Scan is offered.
+const MODELLED_OFF: f64 = 20.0;
+
+/// What of the walls and columns `found` on a storey the model holds already, taken out of them (a wall standing over half
+/// the storey's height at least): a wall modelled where one was found is dropped (`modelled already`), one modelled along part of one leaves the rest proposed, a column where one
+/// stands is dropped. The walls modelled that it found, each once: {id, off (how far its line stands from the scan's, to
+/// the scan wall's left), snap (whether it stands far enough off to snap)}.
+fn scan_modelled(m: &Model, found: &mut crate::scan_model::Walls, least: f64) -> Vec<Value> {
+    use crate::scan_model::existing;
+    let (lo, hi) = (found.base, found.top);
+    let mut standing = Vec::new();
+    let mut columns = Vec::new();
+    for (id, e) in m.elements.iter() {
+        match e {
+            // Its centre line, wherever its location line is.
+            // Standing over half the storey's height at least: a wall of a split level's other storey beside it is
+            // not this storey's.
+            Element::Wall(w) if w.arc == 0.0 && m.top_z(w).min(hi) - m.base_z(w).max(lo) >= (hi - lo) / 2.0 => {
+                let d = w.end - w.start;
+                let left = P2(-d.1, d.0) * (walls::centre(m, w) / d.length().max(1e-9));
+                let (a, b) = (w.start + left, w.end + left);
+                standing.push(existing::Standing { id: *id, start: [a.0, a.1], end: [b.0, b.1], thickness: m.thickness(w) });
+            }
+            e @ (Element::Column(k) | Element::StructuralColumn(k)) => {
+                let width = m.column_type(e).map_or(300.0, |t| t.width.max(t.depth));
+                columns.push(([k.at.0, k.at.1], width));
+            }
+            _ => {}
+        }
+    }
+    let mut out: BTreeMap<Id, f64> = BTreeMap::new();
+    let mut walls = Vec::new();
+    for w in std::mem::take(&mut found.walls) {
+        let cover = existing::covered(w.from, w.to, w.thickness, &standing, least);
+        for (id, off) in &cover.by {
+            out.entry(*id).or_insert(*off);
+        }
+        if cover.by.is_empty() {
+            walls.push(w);
+            continue;
+        }
+        if cover.free.is_empty() {
+            found.dropped.push(crate::scan_model::WallFound { dropped: Some("modelled already"), ..w });
+            continue;
+        }
+        for (from, to) in cover.free {
+            walls.push(crate::scan_model::WallFound { from, to, ..w.clone() });
+        }
+    }
+    found.walls = walls;
+    found.columns.retain(|k| !existing::column_stands(k.at, k.width.max(k.depth), &columns));
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    out.into_iter().map(|(id, off)| json!({"id": id, "off": tenth(off), "snap": off.abs() > MODELLED_OFF})).collect()
 }
 
 /// The wall type `thickness` thick (rounded to 5 mm): one of the project's within 3 mm, or a new `Scan <thickness>`.
@@ -12726,6 +12814,7 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
     let sure = within(c, p, "sure", 0.8, 0.0, 1.0)?;
     let terrain = flag_or(c, p, "terrain", true)?;
     let existing = flag_or(c, p, "existing", true)?;
+    let snap = flag_or(c, p, "snap", false)?;
     let is_sure = |v: &Value| v.get("confidence").and_then(Value::as_f64).is_some_and(|x| x >= sure);
     let split = |list: &Value| -> (Vec<Value>, Vec<Value>) { list.as_array().into_iter().flatten().cloned().partition(|v| is_sure(v)) };
     let count = |r: &Value| r["made"].as_array().map_or(0, Vec::len);
@@ -12746,6 +12835,7 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
     let mut levels: Vec<(Id, f64)> = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).collect();
     levels.sort_by(|a, b| a.1.total_cmp(&b.1));
     let (mut walls, mut left_walls, mut left_columns) = (Vec::new(), Vec::new(), Vec::new());
+    let mut off: Vec<u64> = Vec::new();
     for (level, _) in &levels {
         let r = match scan_walls(s, &json!({"cloud": cloud, "level": level})) {
             Ok(r) => r,
@@ -12778,9 +12868,24 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
             let q = json!({"walls": walls, "columns": columns, "level": level, "height": height, "existing": existing});
             made = count(&scan_accept(s, &q)?);
         }
-        walls.push(json!({"level": level, "found": r["walls"].as_array().map_or(0, Vec::len), "made": made}));
+        let standing = r["modelled"].as_array().cloned().unwrap_or_default();
+        off.extend(standing.iter().filter(|m| m["snap"] == json!(true)).filter_map(|m| m["id"].as_u64()));
+        walls.push(json!({"level": level, "found": r["walls"].as_array().map_or(0, Vec::len), "made": made, "modelled": standing.len()}));
     }
     out["walls"] = json!(walls);
+    // The walls modelled already that stand off the scan: put on it with `snap`, else listed.
+    off.sort_unstable();
+    off.dedup();
+    if snap && !off.is_empty() {
+        match scan_snap(s, &json!({"cloud": cloud, "ids": off})) {
+            Ok(r) => {
+                out["snapped"] = json!(r["walls"].as_array().into_iter().flatten().filter(|w| w["changed"] == json!(true)).count());
+            }
+            Err(e) => errors.push(e),
+        }
+    } else {
+        out["off"] = json!(off);
+    }
     out["left"]["walls"] = json!(left_walls);
     out["left"]["columns"] = json!(left_columns);
     // The roofs, the walls under them attached; then the floors, the openings and the ground.
@@ -12806,6 +12911,9 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
                         entry["attached"] = json!(attached.as_array().map_or(0, Vec::len));
                     }
                 }
+                if let Some(standing) = r.get("modelled").and_then(Value::as_array) {
+                    entry["modelled"] = json!(standing.len());
+                }
                 out[step] = entry;
                 out["left"][step] = json!(left);
             }
@@ -12814,6 +12922,7 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
     }
     if terrain {
         match scan_terrain(s, &json!({"cloud": cloud})) {
+            Ok(r) if r["terrain"].is_null() => out["terrain"] = json!({"made": 0, "modelled": r["modelled"]}),
             Ok(r) => {
                 let made = count(&scan_accept(s, &json!({"terrain": r["terrain"], "existing": existing}))?);
                 out["terrain"] = json!({"points": r["terrain"]["points"].as_array().map_or(0, Vec::len), "made": made});
@@ -13142,6 +13251,11 @@ fn scan_terrain(s: &mut Session, p: &Value) -> R {
     };
     let spacing = within(c, p, "spacing", crate::scan_model::SPACING, 20.0, 200.0)?;
     let apply = flag_or(c, p, "apply", false)?;
+    // A toposolid standing already: none proposed, unless `again`.
+    let standing: Vec<Id> = s.model.elements.iter().filter(|(_, e)| matches!(e, Element::Toposolid(_))).map(|(id, _)| *id).collect();
+    if !standing.is_empty() && !flag_or(c, p, "again", false)? {
+        return Ok(json!({"terrain": null, "modelled": standing}));
+    }
     if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
         let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
     }
