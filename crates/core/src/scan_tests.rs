@@ -1480,3 +1480,42 @@ fn scan_building_completes_a_flat_modelled_in_part_leaving_its_walls_and_roof_an
     let r = run(&mut s, "scan_building", json!({"cloud": id, "terrain": false, "snap": true}));
     assert!(r["snapped"].as_u64().unwrap_or(0) >= 1, "{r}");
 }
+
+#[test]
+fn scan_ceilings_proposes_each_room_s_ceiling_at_its_height_builds_them_and_leaves_them_out_once_built() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "ceilings", 20.0, true);
+    let ground = s.model.levels()[0].0;
+    run(&mut s, "scan_walls", json!({"cloud": id, "level": ground, "apply": true}));
+    // The ground floor's three rooms, their ceilings at 2700, not the floor over them at 3000.
+    let r = run(&mut s, "scan_ceilings", json!({"cloud": id, "level": ground}));
+    let list = r["ceilings"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "{r}");
+    for k in list {
+        assert!((k["offset"].as_f64().unwrap() - 2700.0).abs() < 15.0, "{k}");
+        assert!(k["confidence"].as_f64().unwrap() >= 0.8, "{k}");
+    }
+    let areas: f64 = list.iter().map(|k| k["area"].as_f64().unwrap()).sum();
+    assert!((areas - 80.0).abs() < 12.0, "{r}");
+    // Built: a ceiling each, over its room, its underside 2700 up; then none proposed again.
+    let made = run(&mut s, "scan_ceilings", json!({"cloud": id, "level": ground, "apply": true}))["made"].as_array().unwrap().len();
+    assert_eq!(made, 3);
+    let ceilings: Vec<_> = s
+        .model
+        .elements
+        .values()
+        .filter_map(|e| match e {
+            crate::model::Element::Ceiling(c) => Some(c.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ceilings.len(), 3);
+    assert!(ceilings.iter().all(|c| (c.offset - 2700.0).abs() < 15.0), "{ceilings:?}");
+    let r = run(&mut s, "scan_ceilings", json!({"cloud": id, "level": ground}));
+    assert_eq!(r["ceilings"], json!([]), "{r}");
+    // A review's, by scan_accept.
+    let r = run(&mut s, "scan_ceilings", json!({"cloud": id, "level": ground, "again": true}));
+    let one = r["ceilings"][0].clone();
+    let made = run(&mut s, "scan_accept", json!({"ceilings": [one]}));
+    assert_eq!(made["made"].as_array().unwrap().len(), 1, "{made}");
+}

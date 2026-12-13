@@ -416,7 +416,7 @@ fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and
     h.run();
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
-    press(&mut h, "7 Check");
+    press(&mut h, "8 Check");
     press(&mut h, "Check Against the Scan");
     wait(&mut h);
     let d = h.state().scan_to_model.as_ref().unwrap();
@@ -503,6 +503,45 @@ fn scan_to_model_finds_the_floor_the_walls_close_in_and_builds_it_when_kept() {
 }
 
 #[test]
+fn scan_to_model_finds_the_ceiling_at_the_height_the_scan_shows_and_builds_it_when_kept() {
+    let mut h = app("");
+    let r = h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    assert!(r["id"].as_u64().is_some(), "{r}");
+    let walls = json!([
+        {"from": [-100, -100], "to": [6100, -100], "thickness": 200},
+        {"from": [6100, -100], "to": [6100, 4100], "thickness": 200},
+        {"from": [6100, 4100], "to": [-100, 4100], "thickness": 200},
+        {"from": [-100, 4100], "to": [-100, -100], "thickness": 200},
+    ]);
+    h.state_mut().session.execute("scan_accept", &json!({"walls": walls, "height": 2700})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "7 Ceilings");
+    press(&mut h, "Find Ceilings");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.ceilings.len(), 1, "{:?} {:?}", d.ceilings, d.message);
+    let c = &d.ceilings[0];
+    assert!((c.offset - 2700.0).abs() < 15.0 && (c.area - 6.0 * 4.0).abs() < 3.0, "{c:?}");
+    press(&mut h, "Keep (A)");
+    press(&mut h, "Create 1 Ceilings");
+    let ceilings: Vec<f64> = h
+        .state()
+        .session
+        .model
+        .elements
+        .values()
+        .filter_map(|e| match e {
+            Element::Ceiling(c) => Some(c.offset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ceilings.len(), 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+    assert!((ceilings[0] - 2700.0).abs() < 15.0, "{ceilings:?}");
+}
+
+#[test]
 fn model_the_whole_building_runs_every_step_builds_the_sure_and_checks_the_model_at_the_end() {
     let mut h = app("");
     let r = h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
@@ -526,6 +565,8 @@ fn model_the_whole_building_runs_every_step_builds_the_sure_and_checks_the_model
     assert_eq!(walls(&h), 4, "{text}");
     let floors = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Floor(_))).count();
     assert_eq!(floors, 1, "{text}");
+    let ceilings = h.state().session.model.elements.values().filter(|e| matches!(e, Element::Ceiling(_))).count();
+    assert_eq!(ceilings, 1, "{text}");
     assert_eq!(d.step, crate::scan::Step::Check);
     assert!(d.check.as_ref().is_some_and(|c| c.coverage > 0.5), "{:?}", d.check.as_ref().map(|c| c.coverage));
 }

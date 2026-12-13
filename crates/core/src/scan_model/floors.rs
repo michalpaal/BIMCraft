@@ -15,7 +15,7 @@ pub const NEAR_LEVEL: f64 = 300.0;
 /// The histogram's bins the floor's height is found by, mm.
 const BIN: f64 = 10.0;
 /// Gaps in the walls this many cells wide or less are closed (a door, a wall not found), and so the walls close a room in.
-const SHUT: i64 = 6;
+pub(crate) const SHUT: i64 = 6;
 /// The least share of what the walls close in the scan shows a floor over, and the share it is sure from.
 const SEEN: f64 = 0.15;
 const SURE_SEEN: f64 = 0.5;
@@ -101,38 +101,13 @@ fn floor_height(points: &[[f64; 3]], elevation: f64) -> Option<f64> {
     (!near.is_empty()).then(|| near.iter().sum::<f64>() / near.len() as f64)
 }
 
-fn cell_of(p: [f64; 2]) -> Cell {
+pub(crate) fn cell_of(p: [f64; 2]) -> Cell {
     ((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64)
 }
 
 /// The floors `walls` close in where `floor` (points in plan) shows one, numbered from 1.
 pub fn find(walls: &[WallPrint], floor: &[[f64; 2]]) -> Vec<FloorFound> {
-    // The walls' cells: each cell whose middle lies within the wall, grown by half a cell.
-    let mut wall: HashSet<Cell> = HashSet::new();
-    for w in walls {
-        let (dx, dy) = (w.end[0] - w.start[0], w.end[1] - w.start[1]);
-        let l = dx.hypot(dy);
-        if !(l > 0.0 && w.thickness.is_finite() && w.thickness > 0.0) {
-            continue;
-        }
-        let (d, n) = ([dx / l, dy / l], [-dy / l, dx / l]);
-        let half = w.thickness / 2.0 + CELL / 2.0;
-        let (x0, x1) = (w.start[0].min(w.end[0]) - half, w.start[0].max(w.end[0]) + half);
-        let (y0, y1) = (w.start[1].min(w.end[1]) - half, w.start[1].max(w.end[1]) + half);
-        let (c0, c1) = (cell_of([x0, y0]), cell_of([x1, y1]));
-        if (c1.0 - c0.0 + 1).saturating_mul(c1.1 - c0.1 + 1) > MOST_GRID {
-            continue;
-        }
-        for cx in c0.0..=c1.0 {
-            for cy in c0.1..=c1.1 {
-                let m = [(cx as f64 + 0.5) * CELL - w.start[0], (cy as f64 + 0.5) * CELL - w.start[1]];
-                let (u, s) = (m[0] * d[0] + m[1] * d[1], m[0] * n[0] + m[1] * n[1]);
-                if u >= -CELL / 2.0 && u <= l + CELL / 2.0 && s.abs() <= half {
-                    wall.insert((cx, cy));
-                }
-            }
-        }
-    }
+    let mut wall = wall_cells(walls);
     if wall.is_empty() {
         return Vec::new();
     }
@@ -230,6 +205,36 @@ pub fn find(walls: &[WallPrint], floor: &[[f64; 2]]) -> Vec<FloorFound> {
         f.key = k as u32 + 1;
     }
     out
+}
+
+/// The walls' cells: each cell whose middle lies within a wall, grown by half a cell.
+pub(crate) fn wall_cells(walls: &[WallPrint]) -> HashSet<Cell> {
+    let mut wall: HashSet<Cell> = HashSet::new();
+    for w in walls {
+        let (dx, dy) = (w.end[0] - w.start[0], w.end[1] - w.start[1]);
+        let l = dx.hypot(dy);
+        if !(l > 0.0 && w.thickness.is_finite() && w.thickness > 0.0) {
+            continue;
+        }
+        let (d, n) = ([dx / l, dy / l], [-dy / l, dx / l]);
+        let half = w.thickness / 2.0 + CELL / 2.0;
+        let (x0, x1) = (w.start[0].min(w.end[0]) - half, w.start[0].max(w.end[0]) + half);
+        let (y0, y1) = (w.start[1].min(w.end[1]) - half, w.start[1].max(w.end[1]) + half);
+        let (c0, c1) = (cell_of([x0, y0]), cell_of([x1, y1]));
+        if (c1.0 - c0.0 + 1).saturating_mul(c1.1 - c0.1 + 1) > MOST_GRID {
+            continue;
+        }
+        for cx in c0.0..=c1.0 {
+            for cy in c0.1..=c1.1 {
+                let m = [(cx as f64 + 0.5) * CELL - w.start[0], (cy as f64 + 0.5) * CELL - w.start[1]];
+                let (u, s) = (m[0] * d[0] + m[1] * d[1], m[0] * n[0] + m[1] * n[1]);
+                if u >= -CELL / 2.0 && u <= l + CELL / 2.0 && s.abs() <= half {
+                    wall.insert((cx, cy));
+                }
+            }
+        }
+    }
+    wall
 }
 
 #[cfg(test)]

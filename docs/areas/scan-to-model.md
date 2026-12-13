@@ -229,7 +229,21 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **On the first test project**, over the walls found on its four levels: three floors in under half a second, two on the
     raised ground floor (181 and 311 m², 14 and 10 corners) and one on the upper (159 m²), each along the walls' outer
     faces. The level at the street has walls but no floor seen inside, the third a roof over it.
-  - Still to come: openings in a floor (a stair's well), ceilings, and a slab's thickness where both its faces were scanned.
+  - Still to come: openings in a floor (a stair's well) and a slab's thickness where both its faces were scanned.
+- <a id="ceilings"></a>**`scan_ceilings {cloud, level?, spacing?, apply?, existing?, again?}`.** The ceilings a scan shows
+  over the rooms each level's walls close in (`scan_model/ceilings.rs`), after the walls are built.
+  - **The rooms.** The walls rastered as for floors (100 mm cells, gaps up to 1.2 m closed), and each piece of what they
+    close in, the walls themselves left out, is a room, 2 m² at least: a floor runs under the walls, a ceiling stops at them.
+  - **Its height.** The scan read from 1.8 m over the level to 100 mm over the next (6 m where none stands over it); in each
+    room the lowest of the 10 mm bins (three together) holding half the fullest's points at least (`BROAD`): a suspended
+    ceiling, not the slab seen between its panels, nor the next storey's floor over it.
+  - **Where the scan shows it.** Over 20% of the room at least (`SEEN`), sure from 60%.
+  - **Building them.** `apply`, or `scan_accept {ceilings}` with the review's: Ceiling clicked at the room's middle (`at`,
+    the cell farthest from its edge), so out to the walls' faces as the model draws them, its underside at the height
+    found; along the room's outline (`boundary`) where the click finds no room. None is proposed where a ceiling of the level
+    stands over the room's middle, unless `again`.
+  - **On the first test project**, in the whole building: 13 ceilings, 11 over the raised ground floor's rooms at 3.13 to
+    3.16 m (2 to 54 m²) and 2 over the next at 2.95 m, all sure; the upper storey under the pitched roofs shows none flat.
 - <a id="terrain"></a>**`scan_terrain {cloud, spacing?, apply?}`.** Finds the ground over the whole scan, as survey points
   a toposolid takes (`scan_model/terrain.rs`).
   - Each 500 mm cell's lowest point (`GROUND_CELL`), read in the same pass as each 100 mm cell's top.
@@ -343,6 +357,7 @@ and running a step or the whole building twice builds nothing twice (`again: tru
 | `scan_walls` | a wall where a wall stands along it (10° at most, their bodies touching, over half the storey's height at least): `dropped` as `modelled already`; where one stands along part of it, the rest proposed (500 mm at least); a column where one stands; `modelled` lists the walls met, with `off` and `snap` (more than 20 mm off) |
 | `scan_roofs` | a roof where the model's roofs stand over half of it: `modelled` lists them |
 | `scan_floors` | a floor where a floor of the level or a roof's underside stands over half of it |
+| `scan_ceilings` | a ceiling where one of the level stands over the room's middle |
 | `scan_openings` | a gap where a door or a window stands |
 | `scan_terrain` | everything, where a toposolid stands: `terrain` null, `modelled` lists them |
 
@@ -409,7 +424,7 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
 - **It opens** under the ribbon over the palettes on the left, so the plan and the ribbon stay in sight. Before any step has
   run it says how to go step by step: Find, then review on the plan (A keeps, R drops, N goes on), then Create.
 - **Model the Whole Building**, the window's one coloured button, over the steps, runs them in turn, each found on a thread of its own as its Find
-  button would: the storeys, then each level's walls lowest first, the roofs, the floors, the doors and windows and the
+  button would: the storeys, then each level's walls lowest first, the roofs, the floors, the ceilings, the doors and windows and the
   ground, building what each is sure of (Shift+A, then Create) before the next, and at the end the Check. What it was less
   sure of stays in its step to review; a step that fails is said at the end and the rest go on; Cancel stops it. In a
   project modelled in part it adds only what is missing (below).
@@ -419,7 +434,8 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   on them in one undo step and says how many moved, how many fit already and how many it left; and, after Find Walls has
   met walls modelled more than 20 mm off the scan, **Snap N Modelled Walls Off the Scan**.
 - **The scan** placed in the project, picked at the top, and five steps: **1 Storeys**, **2 Walls** (on a level picked),
-  **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built), **6 Floors** and **7 Check**.
+  **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built), **6 Floors**, **7 Ceilings** (over the rooms the walls close in; drawn and
+  reviewed as the floors are) and **8 Check**.
 - **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
   which runs `scan_levels`, `scan_walls`, `scan_roofs` or `scan_terrain` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (To review, Keep, Drop, Made), its length,

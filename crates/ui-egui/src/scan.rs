@@ -32,6 +32,8 @@ pub(crate) enum Step {
     Openings,
     /// Floors the walls built close in: `scan_floors`.
     Floors,
+    /// The rooms' ceilings: `scan_ceilings`.
+    Ceilings,
     /// How far what was built stands from the scan: `scan_deviation`.
     Check,
 }
@@ -196,7 +198,12 @@ impl FloorRow {
 
 /// `scan_floors`' reply as rows, least sure first (as it replies them).
 pub(crate) fn floor_rows(r: &Value) -> Vec<FloorRow> {
-    r["floors"]
+    sheet_rows(r, "floors")
+}
+
+/// `scan_floors`' or `scan_ceilings`' reply (its list under `list`) as rows, least sure first.
+fn sheet_rows(r: &Value, list: &str) -> Vec<FloorRow> {
+    r[list]
         .as_array()
         .into_iter()
         .flatten()
@@ -385,6 +392,7 @@ pub(crate) struct ScanToModel {
     pub(crate) terrain: Vec<TerrainRow>,
     pub(crate) openings: Vec<OpeningRow>,
     pub(crate) floors: Vec<FloorRow>,
+    pub(crate) ceilings: Vec<FloorRow>,
     pub(crate) check: Option<CheckReport>,
     /// How tall the walls are built: the storey's ceiling less its floor, as `scan_walls` said.
     pub(crate) height: f64,
@@ -419,6 +427,7 @@ impl ScanToModel {
             terrain: Vec::new(),
             openings: Vec::new(),
             floors: Vec::new(),
+            ceilings: Vec::new(),
             check: None,
             height: 2700.0,
             current: None,
@@ -443,6 +452,11 @@ impl ScanToModel {
         self.choices_of(self.step)
     }
 
+    /// The floors or, in the Ceilings step, the ceilings.
+    pub(crate) fn slabs(&self) -> &[FloorRow] {
+        if self.step == Step::Ceilings { &self.ceilings } else { &self.floors }
+    }
+
     /// The rows of `step`: each one's choice.
     pub(crate) fn choices_of(&self, step: Step) -> Vec<Choice> {
         match step {
@@ -452,6 +466,7 @@ impl ScanToModel {
             Step::Terrain => self.terrain.iter().map(|r| r.choice).collect(),
             Step::Openings => self.openings.iter().map(|o| o.choice).collect(),
             Step::Floors => self.floors.iter().map(|o| o.choice).collect(),
+            Step::Ceilings => self.ceilings.iter().map(|o| o.choice).collect(),
             Step::Check => Vec::new(),
         }
     }
@@ -464,6 +479,7 @@ impl ScanToModel {
             Step::Terrain => self.terrain.get_mut(i).map(|r| &mut r.choice),
             Step::Openings => self.openings.get_mut(i).map(|o| &mut o.choice),
             Step::Floors => self.floors.get_mut(i).map(|o| &mut o.choice),
+            Step::Ceilings => self.ceilings.get_mut(i).map(|o| &mut o.choice),
             Step::Check => None,
         };
         if let Some(choice) = row.filter(|c| **c != Choice::Made) {
@@ -508,7 +524,9 @@ impl ScanToModel {
             Step::Roofs => self.roofs.iter().enumerate().filter(|(_, r)| r.confidence >= SURE).map(|(i, _)| i).collect(),
             Step::Terrain => (0..self.terrain.len()).collect(),
             Step::Openings => self.openings.iter().enumerate().filter(|(_, o)| o.confidence >= SURE).map(|(i, _)| i).collect(),
-            Step::Floors => self.floors.iter().enumerate().filter(|(_, o)| o.confidence >= SURE).map(|(i, _)| i).collect(),
+            Step::Floors | Step::Ceilings => {
+                self.slabs().iter().enumerate().filter(|(_, o)| o.confidence >= SURE).map(|(i, _)| i).collect()
+            }
             Step::Check => Vec::new(),
         };
         let choices = self.choices();
@@ -776,6 +794,7 @@ impl BimApp {
             Step::Terrain => ("scan_terrain", json!({"cloud": cloud})),
             Step::Openings => ("scan_openings", json!({"cloud": cloud})),
             Step::Floors => ("scan_floors", json!({"cloud": cloud})),
+            Step::Ceilings => ("scan_ceilings", json!({"cloud": cloud})),
             Step::Check => ("scan_deviation", json!({"cloud": cloud})),
         };
         let progress = Arc::new(Progress::new());
@@ -867,6 +886,13 @@ impl BimApp {
                     d.message =
                         Some((tf("{} floors found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
                 }
+                Step::Ceilings => {
+                    d.ceilings = sheet_rows(&r, "ceilings");
+                    d.current = (!d.ceilings.is_empty()).then_some(0);
+                    let n = d.ceilings.len();
+                    d.message =
+                        Some((tf("{} ceilings found in {} s.", &[&n.to_string(), &job.since.elapsed().as_secs().to_string()]), false));
+                }
                 Step::Check => {
                     let report = check_report(&r);
                     d.current = None;
@@ -924,7 +950,9 @@ impl BimApp {
 
     /// Model the Whole Building: starts with the storeys.
     pub(crate) fn scan_auto_start(&mut self, d: &mut ScanToModel) {
-        let queue = [Step::Storeys, Step::Roofs, Step::Floors, Step::Openings, Step::Terrain, Step::Check].map(|s| (s, None)).into();
+        let queue = [Step::Storeys, Step::Roofs, Step::Floors, Step::Ceilings, Step::Openings, Step::Terrain, Step::Check]
+            .map(|s| (s, None))
+            .into();
         d.auto = Some(Auto { queue, made: 0, since: Instant::now(), ready: false, failed: false, errors: Vec::new() });
         self.scan_auto_next(d);
     }
@@ -1021,6 +1049,10 @@ impl BimApp {
                 let kept: Vec<&Value> = d.floors.iter().filter(|o| o.choice == Choice::Accept).map(|o| &o.proposal).collect();
                 json!({"floors": kept})
             }
+            Step::Ceilings => {
+                let kept: Vec<&Value> = d.ceilings.iter().filter(|o| o.choice == Choice::Accept).map(|o| &o.proposal).collect();
+                json!({"ceilings": kept})
+            }
             Step::Check => return 0,
         };
         match self.exec("scan_accept", &params) {
@@ -1041,6 +1073,7 @@ impl BimApp {
                     Step::Terrain => d.terrain.iter_mut().filter(|r| r.choice == Choice::Accept).for_each(|r| r.choice = Choice::Made),
                     Step::Openings => d.openings.iter_mut().filter(|o| o.choice == Choice::Accept).for_each(|o| o.choice = Choice::Made),
                     Step::Floors => d.floors.iter_mut().filter(|o| o.choice == Choice::Accept).for_each(|o| o.choice = Choice::Made),
+                    Step::Ceilings => d.ceilings.iter_mut().filter(|o| o.choice == Choice::Accept).for_each(|o| o.choice = Choice::Made),
                     Step::Check => {}
                 }
                 let mut text = tf("{} made, one undo step.", &[&made.to_string()]);
@@ -1084,7 +1117,7 @@ impl BimApp {
 
     /// Shows the current floor: the plan of its level centred on it, or the 3D view turning about it.
     fn scan_show_floor(&mut self, d: &ScanToModel) {
-        let Some(o) = d.current.and_then(|i| d.floors.get(i)) else { return };
+        let Some(o) = d.current.and_then(|i| d.slabs().get(i)) else { return };
         let at = o.middle();
         if self.sheet == Sheet::View3D {
             let z = self.session.model.elevation(o.level) + o.offset;
@@ -1219,7 +1252,7 @@ impl BimApp {
                         ui.label(RichText::new(t("Modelling the whole building…")).color(pal().muted));
                     }
                 });
-                let fresh = [Step::Storeys, Step::Walls, Step::Roofs, Step::Terrain, Step::Openings, Step::Floors]
+                let fresh = [Step::Storeys, Step::Walls, Step::Roofs, Step::Terrain, Step::Openings, Step::Floors, Step::Ceilings]
                     .iter()
                     .all(|s| d.choices_of(*s).is_empty())
                     && d.check.is_none()
@@ -1239,7 +1272,8 @@ impl BimApp {
                         (Step::Terrain, msg!("4 Terrain")),
                         (Step::Openings, msg!("5 Openings")),
                         (Step::Floors, msg!("6 Floors")),
-                        (Step::Check, msg!("7 Check")),
+                        (Step::Ceilings, msg!("7 Ceilings")),
+                        (Step::Check, msg!("8 Check")),
                     ] {
                         if ui.selectable_label(d.step == step, format!("{}{}", t(label), step_mark(&d, step))).clicked() && d.step != step {
                             d.step = step;
@@ -1306,6 +1340,7 @@ impl BimApp {
                             Step::Terrain => msg!("Find Terrain"),
                             Step::Openings => msg!("Find Doors and Windows"),
                             Step::Floors => msg!("Find Floors"),
+                            Step::Ceilings => msg!("Find Ceilings"),
                             Step::Check => msg!("Check Against the Scan"),
                         };
                         if ui.add_enabled(d.cloud.is_some(), egui::Button::new(t(label))).clicked() {
@@ -1364,6 +1399,7 @@ impl BimApp {
                         Step::Roofs => msg!("Create {} Roofs"),
                         Step::Openings => msg!("Create {} Doors and Windows"),
                         Step::Floors => msg!("Create {} Floors"),
+                        Step::Ceilings => msg!("Create {} Ceilings"),
                         Step::Terrain | Step::Check => msg!("Create Terrain"),
                     };
                     let words = if d.step == Step::Terrain { t(words).to_string() } else { tf(words, &[&kept.to_string()]) };
@@ -1531,9 +1567,10 @@ impl BimApp {
                                 }
                             }
                         }
-                        Step::Floors => {
+                        Step::Floors | Step::Ceilings => {
                             let levels = m.levels();
-                            for (i, o) in d.floors.iter().enumerate() {
+                            let rows = if d.step == Step::Ceilings { d.ceilings.clone() } else { d.floors.clone() };
+                            for (i, o) in rows.iter().enumerate() {
                                 let level = levels.iter().find(|l| l.0 == o.level).map_or_else(String::new, |l| l.1.name.clone());
                                 let text = format!(
                                     "#{}  {}  ·  {} m²  ·  {} {:.0}%  ·  {}",
@@ -1671,7 +1708,7 @@ impl BimApp {
         if show && d.step == Step::Openings {
             self.scan_show_opening(&d);
         }
-        if show && d.step == Step::Floors {
+        if show && matches!(d.step, Step::Floors | Step::Ceilings) {
             self.scan_show_floor(&d);
         }
         if d.auto.is_some() && d.job.is_none() {
@@ -1709,7 +1746,7 @@ impl BimApp {
             paint_openings(d, m, p, screen, None);
             return;
         }
-        if d.step == Step::Floors {
+        if matches!(d.step, Step::Floors | Step::Ceilings) {
             paint_floors(d, m, p, screen, None);
             return;
         }
@@ -1882,7 +1919,7 @@ impl BimApp {
             paint_openings(d, &self.session.model, p, &|q: [f64; 3]| screen([q[0], q[1]]), Some(level));
             return;
         }
-        if d.step == Step::Floors {
+        if matches!(d.step, Step::Floors | Step::Ceilings) {
             paint_floors(d, &self.session.model, p, &|q: [f64; 3]| screen([q[0], q[1]]), Some(level));
             return;
         }
@@ -2018,7 +2055,7 @@ fn paint_openings(
 /// The floors proposed through `screen`: each its outline at its height (on a plan, only its level's), filled faintly,
 /// coloured as the other proposals are, the current one in the accent and numbered.
 fn paint_floors(d: &ScanToModel, m: &bimcraft_core::model::Model, p: &Painter, screen: &dyn Fn([f64; 3]) -> egui::Pos2, plan: Option<Id>) {
-    for (i, o) in d.floors.iter().enumerate() {
+    for (i, o) in d.slabs().iter().enumerate() {
         if plan.is_some_and(|l| l != o.level) {
             continue;
         }

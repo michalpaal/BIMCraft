@@ -470,7 +470,8 @@ pub static ALL: &[Command] = &[
         &[],
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
          [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?, terrain?, \
-         openings?: [opening as scan_openings gives it], floors?: [floor as scan_floors gives it]} \
+         openings?: [opening as scan_openings gives it], floors?: [floor as scan_floors gives it], ceilings?: [ceiling as scan_ceilings \
+         gives it]} \
          builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -486,7 +487,8 @@ pub static ALL: &[Command] = &[
          attached to it, listed in `attached`, unless `attach` is false. A roof with `pitched` true (and `heights`) is built sloping by `slopes` and `gables` where the model can slope \
          it so, else flat by its `heights`. `terrain` is the ground as scan_terrain replies it ({boundary, points, level}), built as it would build it; \
          `openings` the doors and windows as scan_openings replies them ({wall, kind, offset, width, height, sill}), built after the walls; \
-         `floors` the floors as scan_floors replies them ({level, boundary, offset})",
+         `floors` the floors as scan_floors replies them ({level, boundary, offset}); `ceilings` the ceilings as \
+         scan_ceilings replies them ({level, at, offset, boundary})",
         scan_accept,
     ),
     edit(
@@ -565,7 +567,8 @@ pub static ALL: &[Command] = &[
         "{cloud, sure?, terrain?, existing?, snap?} models a whole building from a scan (`cloud`, the point cloud's id) in one step, \
          building what each finder is `sure` of (a confidence of 0.8 or more by default, 0 to 1) and leaving the rest for a \
          review: the storeys (scan_levels); on each level, lowest first, its walls and columns (scan_walls), as tall as its \
-         storey; the roofs (scan_roofs, the walls under them attached); the floors (scan_floors); the doors and windows \
+         storey; the roofs (scan_roofs, the walls under them attached); the floors (scan_floors); the ceilings \
+         (scan_ceilings); the doors and windows \
          (scan_openings); the ground (scan_terrain, unless `terrain` is false); each built as scan_accept builds a review's, \
          existing (`existing`, true by default). Then it measures the model against the scan (scan_deviation). Replies, for \
          each step, how many it found and `made` (for walls, each level's), `left`: the proposals it was less sure of, as \
@@ -590,6 +593,22 @@ pub static ALL: &[Command] = &[
          default type on their levels, their tops at their heights, existing as the rest (`existing`, true by default); \
          scan_accept {floors} builds a review's",
         scan_floors,
+    ),
+    edit(
+        "scan_ceilings",
+        ui_msg!("Scan Ceilings"),
+        &[],
+        "{cloud, level?, spacing?, apply?, existing?, again?} the ceilings a scan (`cloud`, the point cloud's id) shows over the \
+         rooms the walls of each level close in (or of `level` alone, a name, id or GUID; gaps up to 1.2 m in them closed), \
+         read `spacing` mm apart (50; 20 to 200) from 1.8 m over the level to 100 mm over the next: each room's ceiling at \
+         the lowest height many of its points lie at (half the fullest's at least, so a suspended ceiling, not the slab over it \
+         or the next storey's floor), where it shows it over 20% of the room at least; 2 m² at least. Where a ceiling of the \
+         level stands already over the room's middle, none is proposed, unless `again`. Replies `ceilings` [{key, level, at \
+         (the room's middle), offset (its underside over the level), area, seen, boundary (the room's outline), confidence, \
+         reasons}], least sure first. `apply` (true, or a list of keys) builds them as ceilings of the default type, each over \
+         the room round `at` out to its walls' faces (else along `boundary`), existing as the rest (`existing`, true by \
+         default); scan_accept {ceilings} builds a review's",
+        scan_ceilings,
     ),
     edit(
         "scan_openings",
@@ -12889,15 +12908,17 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
     out["left"]["walls"] = json!(left_walls);
     out["left"]["columns"] = json!(left_columns);
     // The roofs, the walls under them attached; then the floors, the openings and the ground.
-    let steps: [(&str, &str, Value); 3] = [
+    let steps: [(&str, &str, Value); 4] = [
         ("roofs", "roofs", json!({"cloud": cloud})),
         ("floors", "floors", json!({"cloud": cloud})),
+        ("ceilings", "ceilings", json!({"cloud": cloud})),
         ("openings", "openings", json!({"cloud": cloud})),
     ];
     for (step, key, q) in steps {
         let found = match step {
             "roofs" => scan_roofs(s, &q),
             "floors" => scan_floors(s, &q),
+            "ceilings" => scan_ceilings(s, &q),
             _ => scan_openings(s, &q),
         };
         match found {
@@ -13051,6 +13072,134 @@ fn inner_points(ring: &[P2]) -> Vec<P2> {
 
 /// A floor a scan showed, from `f` as `scan_floors` replies it ({level, boundary}): of the default type, its top at the
 /// level. Its id.
+/// The ceilings a scan shows over the rooms each level's walls close in: `scan_ceilings`.
+fn scan_ceilings(s: &mut Session, p: &Value) -> R {
+    let c = "scan_ceilings";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", crate::scan_model::SPACING, 20.0, 200.0)?;
+    let only = match p.get("level") {
+        v if absent(v) => None,
+        _ => Some(level_param(c, &s.model, p, "level")?),
+    };
+    let apply: Option<Option<Vec<u64>>> = match p.get("apply") {
+        v if absent(v) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(None),
+        Some(Value::Array(keys)) => Some(Some(
+            keys.iter().map(|k| k.as_u64().ok_or_else(|| bad(c, format!("`apply`: {k} is no ceiling's key")))).collect::<Result<_, _>>()?,
+        )),
+        Some(v) => return Err(bad(c, format!("`apply` is true or a list of ceilings' keys, got {v}"))),
+        None => None,
+    };
+    let existing = flag_or(c, p, "existing", true)?;
+    let again = flag_or(c, p, "again", false)?;
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let m = Arc::clone(&s.model);
+    let mut walls: BTreeMap<Guid, Vec<crate::scan_model::floors::WallPrint>> = BTreeMap::new();
+    let mut ceilings: BTreeMap<Guid, Vec<Vec<P2>>> = BTreeMap::new();
+    for (eid, e) in m.elements.iter() {
+        match e {
+            Element::Wall(w) if w.panel_of.is_none() && only.is_none_or(|l| l == w.level) => {
+                walls.entry(w.level).or_default().push(crate::scan_model::floors::WallPrint {
+                    id: *eid,
+                    start: [w.start.0, w.start.1],
+                    end: [w.end.0, w.end.1],
+                    thickness: m.thickness(w),
+                });
+            }
+            Element::Ceiling(k) => ceilings.entry(k.level).or_default().push(k.boundary.clone()),
+            _ => {}
+        }
+    }
+    let mut elevations: Vec<f64> = m.levels().into_iter().map(|(_, l)| l.elevation).collect();
+    elevations.sort_by(f64::total_cmp);
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let mut found: Vec<(Value, f64)> = Vec::new();
+    let mut key = 0u64;
+    for (level, prints) in &walls {
+        let Some(level_id) = m.elements.id(*level) else { continue };
+        let elevation = m.elevation(*level);
+        let next = elevations.iter().copied().find(|e| *e > elevation + CEILING_LOWEST).unwrap_or(elevation + CEILING_HIGHEST);
+        let points = crate::scan_model::ceilings::ceiling_points(
+            &m,
+            &pc,
+            prints,
+            elevation + CEILING_LOWEST,
+            next + 100.0,
+            spacing,
+            s.progress.as_deref(),
+        )
+        .map_err(|e| bad(c, e))?;
+        for k in crate::scan_model::ceilings::find(prints, &points) {
+            let at = P2(k.at[0], k.at[1]);
+            if !again && ceilings.get(level).into_iter().flatten().any(|b| geom::contains(b, at)) {
+                continue;
+            }
+            key += 1;
+            found.push((
+                json!({
+                    "key": key, "level": level_id, "at": [tenth(k.at[0]), tenth(k.at[1])],
+                    "offset": tenth(k.height - elevation), "area": tenth(k.area), "seen": (k.seen * 100.0).round() / 100.0,
+                    "boundary": k.outline.iter().map(|q| [tenth(q[0]), tenth(q[1])]).collect::<Vec<_>>(),
+                    "confidence": (k.confidence * 100.0).round() / 100.0, "reasons": k.reasons,
+                }),
+                k.confidence,
+            ));
+        }
+    }
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let list: Vec<Value> = found.into_iter().map(|f| f.0).collect();
+    let mut out = json!({"levels": walls.len(), "ceilings": list});
+    if let Some(keys) = apply {
+        let mut made = Vec::new();
+        for f in list.iter().filter(|f| keys.as_ref().is_none_or(|k| f["key"].as_u64().is_some_and(|key| k.contains(&key)))) {
+            made.push(scan_ceiling(s, c, f)?);
+        }
+        if existing {
+            scan_existing(s, &made)?;
+        }
+        out["made"] = json!(made);
+    }
+    Ok(out)
+}
+
+/// How high over its level a storey's ceiling is looked for from, mm, and how high at most where no level stands over it.
+const CEILING_LOWEST: f64 = 1800.0;
+const CEILING_HIGHEST: f64 = 6000.0;
+
+/// A ceiling a review kept, as `scan_ceilings` replies it: over the room round `at`, else along `boundary`. Its id.
+fn scan_ceiling(s: &mut Session, c: &str, f: &Value) -> Result<u64, String> {
+    let level =
+        f.get("level").filter(|v| !absent(Some(v))).ok_or_else(|| bad(c, format!("a ceiling's `level` is a level's id, got {f}")))?;
+    let offset = f
+        .get("offset")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 20_000.0)
+        .ok_or_else(|| bad(c, format!("a ceiling's `offset` is its underside over the level, mm, got {f}")))?;
+    let mut tried = Vec::new();
+    if let Some(at) = f.get("at").filter(|v| !absent(Some(v))) {
+        match self::ceiling(s, &json!({"point": at, "level": level, "offset": offset})) {
+            Ok(r) => return r["id"].as_u64().ok_or_else(|| bad(c, "the ceiling was not made")),
+            Err(e) => tried.push(e),
+        }
+    }
+    match f.get("boundary").and_then(Value::as_array).filter(|b| b.len() >= 3 && b.len() <= MAX_POINTS) {
+        Some(boundary) => {
+            let r = self::ceiling(s, &json!({"boundary": boundary, "level": level, "offset": offset}))?;
+            r["id"].as_u64().ok_or_else(|| bad(c, "the ceiling was not made"))
+        }
+        None => Err(bad(
+            c,
+            format!("a ceiling needs `at` in a room its walls close or a `boundary` of 3 or more [x, y] mm: {}", tried.join("; ")),
+        )),
+    }
+}
+
 fn scan_floor(s: &mut Session, c: &str, f: &Value) -> Result<u64, String> {
     let level = f.get("level").filter(|v| !absent(Some(v))).ok_or_else(|| bad(c, format!("a floor's `level` is a level's id, got {f}")))?;
     let boundary = f
@@ -13587,6 +13736,16 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
             }
         }
         Some(v) => return Err(bad(c, format!("`floors` is a list of floors as scan_floors gives them, at most 10000, got {v}"))),
+        None => {}
+    }
+    match p.get("ceilings") {
+        v if absent(v) => {}
+        Some(Value::Array(v)) if v.len() <= 10_000 => {
+            for f in v {
+                made.push(scan_ceiling(s, c, f)?);
+            }
+        }
+        Some(v) => return Err(bad(c, format!("`ceilings` is a list of ceilings as scan_ceilings gives them, at most 10000, got {v}"))),
         None => {}
     }
     match p.get("openings") {

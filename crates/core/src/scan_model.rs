@@ -8,6 +8,7 @@ use crate::cloud::fit;
 use crate::model::{Model, PointCloud};
 use crate::progress::Progress;
 
+pub mod ceilings;
 pub mod deviation;
 pub mod existing;
 pub mod floors;
