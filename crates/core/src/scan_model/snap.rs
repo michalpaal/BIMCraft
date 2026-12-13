@@ -27,6 +27,9 @@ const AS_THICK: (f64, f64) = (0.6, 1.6);
 const TURN: f64 = 5.0;
 /// How long a stretch of a face, at least, says which way it runs, mm.
 const SPAN: f64 = 1000.0;
+/// How far a single face may stand from where the wall's is drawn before a face as strong but nearer wins over it, mm:
+/// its points count for e^(−distance / NEAR).
+const NEAR: f64 = 150.0;
 /// The least share of a wall's length its faces must show for it to be snapped: less, and what shows is no face of it.
 const LEAST_SHOWN: f64 = 0.1;
 /// How long a piece of the wall's length is, in counting how much of it the scan shows, mm.
@@ -181,7 +184,7 @@ pub fn fit(points: &[[f64; 3]], w: &SnapWall, reach: f64) -> Option<SnapFit> {
     // wall drawn off, a sill, a cupboard or a rough face's other side may stand nearer than its face.
     let pair = best.is_some();
     for f in faces.iter().filter(|_| !pair) {
-        let cost = -(f.points as f64);
+        let cost = -(f.points as f64) * (-(f.at - ext).abs().min((f.at - int).abs()) / NEAR).exp();
         if best.as_ref().is_none_or(|b| cost < b.0) {
             best = Some((cost, *f, None));
         }
@@ -305,6 +308,17 @@ mod tests {
         assert_eq!((f.seen, f.thickness), ((false, true), None));
         assert!((f.centre + 40.0).abs() < 2.0, "{f:?}");
         assert!(f.confidence < 0.9, "{f:?}");
+    }
+
+    #[test]
+    fn a_wall_seen_from_one_side_takes_its_face_near_where_drawn_over_a_stronger_surface_farther_off() {
+        // Its interior face 40 mm in from where drawn, half its height seen (a cupboard before the rest); a wall-high
+        // surface 190 mm out beyond its exterior face, as many points again.
+        let mut points: Vec<[f64; 3]> = face(-140.0, 0.0).into_iter().filter(|q| q[2] < 1500.0).collect();
+        points.extend(face(290.0, 0.0));
+        let f = fit(&points, &drawn(), 200.0).unwrap();
+        assert_eq!(f.seen, (false, true), "{f:?}");
+        assert!((f.centre + 40.0).abs() < 2.0, "{f:?}");
     }
 
     #[test]

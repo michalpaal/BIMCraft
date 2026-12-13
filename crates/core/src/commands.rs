@@ -615,7 +615,7 @@ pub static ALL: &[Command] = &[
         "{cloud, ids | id, reach?, spacing?, thickness?, apply?} walls drawn or moved by hand put on the faces a scan (`cloud`, \
          the point cloud's id) shows of them, read `spacing` mm apart (20; 10 to 200) up to `reach` mm beyond where each face \
          is drawn (200; 20 to 1000), 150 in from its ends, base and top, along a tenth of its length at least: the two faces with little between them as near \
-         where it is drawn as any, else the one face nearest, its thickness kept. Each wall moves across its line and turns \
+         where it is drawn as any, else one face, its thickness kept: the strongest, its points counted less the farther it stands from where drawn. Each wall moves across its line and turns \
          as its faces do (up to 5°), its ends where they were along it; with both faces showing it takes their thickness \
          (`thickness`, true by default: a project's wall type as thick within 3 mm, else a new `Scan <thickness>`) where it \
          differs by 10 mm or more. Straight upright walls only: curved, slanted, profiled, curtain and pinned walls are \
