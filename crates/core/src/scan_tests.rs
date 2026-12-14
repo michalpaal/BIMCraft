@@ -1800,3 +1800,111 @@ fn scan_stairs_lays_out_a_stair_from_its_treads_builds_it_with_a_shaft_through_i
     let again = run(&mut s, "scan_stairs", json!({"cloud": id}));
     assert_eq!(again["stairs"], json!([]), "{again}");
 }
+
+/// An old house's two rooms, mm, floors at 0 and ceilings at 2700: the west room from x 0 to 5000, the east from 6300 to
+/// 11000, both from y 0 to 6000, with a masonry wall 1300 thick between them, a door through it from y 2000 to 3000 and 2100
+/// high (its floor, reveals and head scanned). In the east room a corridor 1500 wide on y 2000 to 3500 from x 7000 east,
+/// its sides seen from inside it only, its floor scanned.
+fn old_house() -> Vec<Face> {
+    let mut f = vec![
+        level(0.0, 0.0, 5000.0, 6000.0, 0.0),
+        level(6300.0, 0.0, 11000.0, 6000.0, 0.0),
+        level(0.0, 0.0, 5000.0, 6000.0, 2700.0),
+        level(6300.0, 0.0, 11000.0, 6000.0, 2700.0),
+        wall(0.0, 0.0, 0.0, 6000.0, 0.0, 2700.0),
+        wall(0.0, 0.0, 5000.0, 0.0, 0.0, 2700.0),
+        wall(0.0, 6000.0, 5000.0, 6000.0, 0.0, 2700.0),
+        wall(6300.0, 0.0, 11000.0, 0.0, 0.0, 2700.0),
+        wall(6300.0, 6000.0, 11000.0, 6000.0, 0.0, 2700.0),
+        wall(11000.0, 0.0, 11000.0, 6000.0, 0.0, 2700.0),
+        // The door's floor, reveals and head, in the wall's thickness.
+        level(5000.0, 2000.0, 6300.0, 3000.0, 0.0),
+        level(5000.0, 2000.0, 6300.0, 3000.0, 2100.0),
+        wall(5000.0, 2000.0, 6300.0, 2000.0, 0.0, 2100.0),
+        wall(5000.0, 3000.0, 6300.0, 3000.0, 0.0, 2100.0),
+        // The corridor's sides.
+        wall(7000.0, 2000.0, 11000.0, 2000.0, 0.0, 2700.0),
+        wall(7000.0, 3500.0, 11000.0, 3500.0, 0.0, 2700.0),
+    ];
+    for x in [5000.0, 6300.0] {
+        let mut w = wall(x, 0.0, x, 6000.0, 0.0, 2700.0);
+        w.holes.push([2000.0, 3000.0, 0.0, 2100.0]);
+        f.push(w);
+    }
+    f
+}
+
+#[test]
+fn scan_walls_pairs_an_old_house_s_masonry_wall_thicker_than_a_metre_but_not_a_corridor_s_sides_with_its_floor_between() {
+    let mut s = Session::new();
+    let pts = points(&old_house(), 20.0);
+    let path = xyz("masonry", "masonry.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    // Its axis between the faces, its ends at the outer walls' it meets.
+    let x = |w: &Proposed| (w.from[0] + w.to[0]) / 2.0;
+    let masonry = walls
+        .iter()
+        .find(|w| w.faces == 2 && (x(w) - 5650.0).abs() <= 60.0 && (w.to[1] - w.from[1]).abs() >= 5500.0)
+        .unwrap_or_else(|| panic!("no masonry wall: {walls:#?}\ndropped: {:#}", r["dropped"]));
+    assert!((masonry.thickness - 1300.0).abs() <= 40.0 && (masonry.from[0] - masonry.to[0]).abs() <= 60.0, "{masonry:?}");
+    // The corridor's two sides are not one wall's faces.
+    let y = |w: &Proposed| (w.from[1] + w.to[1]) / 2.0;
+    assert!(!walls.iter().any(|w| w.faces == 2 && (y(w) - 2750.0).abs() < 300.0), "the corridor taken for a wall: {walls:#?}");
+}
+
+/// Two wings of a house turned 13° to each other, as an old house's grew: each a room 6000 by 4000 with walls 300 thick seen
+/// from both sides, floors at 0 and ceilings at 2700; the second one's middle 12 m east of the first's, turned about it.
+fn two_wings() -> Vec<Face> {
+    let room = |cx: f64, cy: f64, turn: f64| -> Vec<Face> {
+        let (c, s) = (turn.to_radians().cos(), turn.to_radians().sin());
+        let at = |x: f64, y: f64| [cx + x * c - y * s, cy + x * s + y * c];
+        let side = |a: [f64; 2], b: [f64; 2]| wall(a[0], a[1], b[0], b[1], 0.0, 2700.0);
+        let mut f = Vec::new();
+        for (w, h) in [(3000.0, 2000.0), (3300.0, 2300.0)] {
+            let (p, q, r, t) = (at(-w, -h), at(w, -h), at(w, h), at(-w, h));
+            f.extend([side(p, q), side(q, r), side(r, t), side(t, p)]);
+        }
+        // Its floor and ceiling, as squares turned with it: filled by rows across it.
+        for z in [0.0, 2700.0] {
+            for k in 0..40 {
+                let y = -2000.0 + 4000.0 * k as f64 / 40.0;
+                let (a, b) = (at(-3000.0, y), at(3000.0, y));
+                let (e, g) = (at(-3000.0, y + 100.0), at(3000.0, y + 100.0));
+                f.push(face([a[0], a[1], z], [b[0] - a[0], b[1] - a[1], 0.0], [e[0] - a[0], e[1] - a[1], 0.0]));
+                let _ = g;
+            }
+        }
+        f
+    };
+    let mut f = room(0.0, 0.0, 0.0);
+    f.extend(room(12000.0, 0.0, 13.0));
+    f
+}
+
+#[test]
+fn scan_walls_finds_the_walls_of_two_wings_turned_13_degrees_to_each_other() {
+    let mut s = Session::new();
+    let pts = points(&two_wings(), 20.0);
+    let path = xyz("wings", "wings.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let walls = proposed(&r);
+    // The turned wing's four walls, 300 thick, each along its own direction.
+    let turned: Vec<&Proposed> = walls
+        .iter()
+        .filter(|w| (w.from[0] + w.to[0]) / 2.0 > 7000.0 && w.faces == 2 && (w.thickness - 300.0).abs() <= 30.0)
+        .filter(|w| {
+            let a = (w.to[1] - w.from[1]).atan2(w.to[0] - w.from[0]).to_degrees().rem_euclid(90.0);
+            (a - 13.0).abs() <= 2.0
+        })
+        .collect();
+    assert_eq!(turned.len(), 4, "the turned wing's walls: {walls:#?}\ndirections {}", r["directions"]);
+    let straight = walls.iter().filter(|w| (w.from[0] + w.to[0]) / 2.0 < 5000.0 && w.faces == 2).count();
+    assert_eq!(straight, 4, "{walls:#?}");
+}

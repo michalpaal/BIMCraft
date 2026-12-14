@@ -468,6 +468,12 @@ const STANDS: f32 = 0.25;
 const FACE_FLAT: f32 = 0.03;
 /// Degrees a point's normal may lie off a wall's direction.
 const TURN: f64 = 8.0;
+/// How many directions a storey's walls run in at most: an old house's wings, each its own pair, may be turned a dozen degrees
+/// to each other (the next is looked for past [`TURN`]).
+const DIRECTIONS: usize = 6;
+/// The share of a storey's upright points a direction holds at least: a wing's walls hold a twelfth of them or so, the slant of
+/// a stair's string or a cupboard's side a few hundredths of one.
+const DIRECTION_SHARE: f64 = 0.05;
 /// Steps of a histogram of where faces are, mm; points this near a face's line lie on it.
 const FACE_BIN: f64 = 5.0;
 const FACE_BAND: f64 = 20.0;
@@ -530,8 +536,20 @@ pub(crate) const FAINT: f64 = 0.33;
 const BESIDE: f64 = 300.0;
 /// How thick a wall may be, its two faces this far apart, mm.
 const THICK: (f64, f64) = (40.0, 700.0);
-/// How thick an old wall's masonry may be (mm), its faces paired only with nothing scanned between them.
-const MASONRY: f64 = 1000.0;
+/// How thick an old wall's masonry may be (mm), its faces paired only with nothing scanned between them: a palace's walls are a
+/// metre and a half. Past [`THICK`], no floor may be seen between the faces either, which a corridor's is.
+const MASONRY: f64 = 1800.0;
+/// How far two faces thicker apart than [`THICK`] run together at least to be masonry's, mm: an old wall's faces are broken by
+/// its doors and its vaults' springs.
+const MASONRY_RUN: f64 = 800.0;
+/// Round a storey's floor (mm under and over it) where what is scanned is its floor: inside a wall there is none.
+const FLOOR_SEEN: (f64, f64) = (300.0, 300.0);
+/// How far inside a wall's faces its floor is looked for, mm: next to a face a room's floor runs up to it, and the cells the
+/// floor is kept in are [`STEP`] wide.
+const FLOOR_INSET: f64 = 250.0;
+/// How far an old wall's face may stray from its line, mm: plastered by hand, out of plumb. What lies nearer its faces is theirs
+/// when masonry's inside is looked at.
+const MASONRY_FACE: f64 = 100.0;
 /// How far a wall's end may be from the wall it meets to be joined to it, beyond half their thicknesses, mm.
 const JOIN: f64 = 400.0;
 /// How far, at a corner (the other wall ending where they meet too), mm.
@@ -652,9 +670,9 @@ fn directions(up: &[Upright]) -> Vec<f64> {
     let smooth: Vec<usize> = (0..180).map(|i| (0..5).map(|k| count[(i + 178 + k) % 180]).sum()).collect();
     let mut taken: Vec<f64> = Vec::new();
     let mut left = smooth.clone();
-    while taken.len() < 4 {
+    while taken.len() < DIRECTIONS {
         let Some((i, &n)) = left.iter().enumerate().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(&a.0))) else { break };
-        if n == 0 || (n as f64) < up.len() as f64 / 10.0 {
+        if n == 0 || (n as f64) < up.len() as f64 * DIRECTION_SHARE {
             break;
         }
         // The mean of those near it, on doubled angles (a direction and its opposite are one).
@@ -665,7 +683,7 @@ fn directions(up: &[Upright]) -> Vec<f64> {
         }
         taken.push((s.atan2(c).to_degrees() / 2.0).rem_euclid(180.0));
         for (k, v) in left.iter_mut().enumerate() {
-            if apart(k as f64 + 0.5, i as f64 + 0.5) <= 15.0 {
+            if apart(k as f64 + 0.5, i as f64 + 0.5) <= TURN + 2.0 {
                 *v = 0;
             }
         }
@@ -816,7 +834,7 @@ struct Making {
 
 /// Pairs the faces of one direction into walls: two facing each other a wall's thickness apart, over half the shorter's
 /// length, with nothing scanned between them; those running together longest first. Those left are walls seen from one side.
-fn pair(faces: &[Face], all: &[[f64; 2]], under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> Vec<Making> {
+fn pair(faces: &[Face], all: &[[f64; 2]], under: &HashMap<(i64, i64), Vec<[f64; 2]>>, floor: &HashSet<(i64, i64)>) -> Vec<Making> {
     // How much of each face runs on down under the band: a ceiling's step or a beam's side hangs, a wall's face stands.
     let down: Vec<Option<f64>> = faces.iter().map(|f| (!under.is_empty()).then(|| stands(f, under))).collect();
     let mut pairs: Vec<(f64, f64, usize, usize, bool)> = Vec::new();
@@ -836,9 +854,13 @@ fn pair(faces: &[Face], all: &[[f64; 2]], under: &HashMap<(i64, i64), Vec<[f64; 
             {
                 continue;
             }
+            // Thicker than a wall of today, masonry only with no floor seen between: a corridor's sides have theirs.
+            if gap > THICK.1 && floored(a, b, floor) {
+                continue;
+            }
             // Something in it: a wall still, as thick as walls are and long, its window heads holding blinds' boxes.
-            let clear = empty(a, b, faces, all);
-            if (clear && (gap <= THICK.1 || overlap >= FULL_LENGTH)) || (gap <= FULL_THICK && overlap >= FULL_LENGTH) {
+            let clear = empty(a, b, faces, all, if gap > THICK.1 { MASONRY_FACE } else { FACE_BAND });
+            if (clear && (gap <= THICK.1 || overlap >= MASONRY_RUN)) || (gap <= FULL_THICK && overlap >= FULL_LENGTH) {
                 pairs.push((overlap, gap, i, j, clear));
             }
         }
@@ -878,7 +900,10 @@ fn pair(faces: &[Face], all: &[[f64; 2]], under: &HashMap<(i64, i64), Vec<[f64; 
             .enumerate()
             .filter(|(j, g)| {
                 let gap = (g.offset - f.offset).abs();
-                *j != i && (THICK.0..=THICK.1).contains(&gap) && f.to.min(g.to) - f.from.max(g.from) >= BESIDE && empty(f, g, faces, all)
+                *j != i
+                    && (THICK.0..=THICK.1).contains(&gap)
+                    && f.to.min(g.to) - f.from.max(g.from) >= BESIDE
+                    && empty(f, g, faces, all, FACE_BAND)
             })
             .min_by(|(_, x), (_, y)| (x.offset - f.offset).abs().total_cmp(&(y.offset - f.offset).abs()))
             .map(|(_, g)| g.offset - f.offset)
@@ -1056,9 +1081,62 @@ fn standing(w: &Making, under: &HashMap<(i64, i64), Vec<[f64; 2]>>) -> Vec<Makin
 
 /// Whether nothing was scanned between the faces `a` and `b`, where they overlap, over most of their length (a window's
 /// recess holds a blind's box), but for `faces` between them (a window's frame and glass): a wall's inside.
-fn empty(a: &Face, b: &Face, faces: &[Face], all: &[[f64; 2]]) -> bool {
+/// Whether a floor is seen between two faces over more of their length than a wall's doors take ([`FILLED_SHARE`]): `floor`
+/// the [`STEP`] cells scanned round the storey's floor, looked for in the middle third between them.
+fn floored(a: &Face, b: &Face, floor: &HashSet<(i64, i64)>) -> bool {
     let (n, d) = axes(a.angle);
-    let (lo, hi) = (a.offset.min(b.offset) + FACE_BAND, a.offset.max(b.offset) - FACE_BAND);
+    // Its middle third, at least [`FLOOR_INSET`] in: an old wall's plinth stands out at its foot, a corridor's floor runs across.
+    let (a0, b0) = (a.offset.min(b.offset), a.offset.max(b.offset));
+    let third = ((b0 - a0) / 3.0).max(FLOOR_INSET);
+    let (lo, hi) = (a0 + third, b0 - third);
+    let (from, to) = (a.from.max(b.from), a.to.min(b.to));
+    if hi <= lo || to <= from || floor.is_empty() {
+        return false;
+    }
+    let steps = ((to - from) / STEP).ceil().max(1.0) as usize;
+    let across = ((hi - lo) / STEP).ceil().max(1.0) as usize;
+    let seen = (0..steps)
+        .filter(|&k| {
+            let t = from + (k as f64 + 0.5) * STEP;
+            (0..=across).any(|j| {
+                let o = (lo + j as f64 * STEP).min(hi);
+                let c = [n[0] * o + d[0] * t, n[1] * o + d[1] * t];
+                floor.contains(&((c[0] / STEP).floor() as i64, (c[1] / STEP).floor() as i64))
+            })
+        })
+        .count();
+    seen as f64 > FILLED_SHARE * steps as f64
+}
+
+/// The [`STEP`] cells in which anything is scanned between `z.0` and `z.1` (mm): round a floor, the floor.
+fn cells_seen(
+    model: &Model,
+    pc: &PointCloud,
+    z: (f64, f64),
+    spacing: f64,
+    progress: Option<&Progress>,
+) -> Result<HashSet<(i64, i64)>, String> {
+    let cloud = model.clouds.get(&pc.cloud).ok_or_else(|| format!("the project holds no scan {}", pc.cloud))?;
+    let lift = model.elevation(pc.level) + pc.offset;
+    let (lo, hi) = cloud.bounds();
+    let (z0, z1) = ((z.0 - lift).max(lo[2]), (z.1 - lift).min(hi[2]));
+    if z0 >= z1 {
+        return Ok(HashSet::new());
+    }
+    let points = cloud.points_in([lo[0], lo[1], z0], [hi[0], hi[1], z1], spacing, READ_MOST, progress)?;
+    let place = model.cloud_place(pc);
+    Ok(points
+        .iter()
+        .map(|p| {
+            let q = place(*p);
+            ((q[0] / STEP).floor() as i64, (q[1] / STEP).floor() as i64)
+        })
+        .collect())
+}
+
+fn empty(a: &Face, b: &Face, faces: &[Face], all: &[[f64; 2]], margin: f64) -> bool {
+    let (n, d) = axes(a.angle);
+    let (lo, hi) = (a.offset.min(b.offset) + margin, a.offset.max(b.offset) - margin);
     let (from, to) = (a.from.max(b.from), a.to.min(b.to));
     if hi <= lo || to <= from {
         return true;
@@ -1650,6 +1728,8 @@ pub fn walls(
         .iter()
         .map(|p| ((p[0] / STEP).floor() as i64, (p[1] / STEP).floor() as i64))
         .collect();
+    // What is scanned round the floor: a corridor's floor between two faces, where a wall has none.
+    let floor_cells = cells_seen(model, pc, (base - FLOOR_SEEN.0, base + FLOOR_SEEN.1), spacing.max(SPACING), progress)?;
     if let Some(p) = progress {
         p.check()?;
     }
@@ -1657,7 +1737,7 @@ pub fn walls(
     let mut making: Vec<Making> = Vec::new();
     for &angle in &dirs {
         let found = faces(&up, &low, angle, spacing, min_length, band.1 - band.0);
-        making.extend(pair(&found, &all, &under));
+        making.extend(pair(&found, &all, &under, &floor_cells));
     }
     // How bright the scan's wall faces are, in the middle: a face seen from one side whose points are faint against them
     // is glass, or what a pane of glass mirrors.

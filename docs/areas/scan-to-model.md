@@ -64,15 +64,18 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   **How `scan_walls` decides** (`scan_model.rs`):
   - **Where it looks.** Faces are looked for between the doors' heads and the ceiling (2150 mm over the level to 100 under
     the ceiling `scan_levels` finds). There walls run unbroken over doors and windows, and over most furniture.
-  - **Faces.** Points standing upright on flat faces give the walls' directions (up to four, from a histogram of their
-    normals). Along each direction, the peaks of where the points lie across it are faces.
+  - **Faces.** Points standing upright on flat faces give the walls' directions (up to six, from a histogram of their
+    normals, each holding a twentieth of the points at least: an old house's wings may be turned a dozen degrees to each
+    other, each with its own pair). Along each direction, the peaks of where the points lie across it are faces.
   - **Breaks.** A face breaks where its points stop for 300 mm, unless the sill under a window bridges the break, seen
     300–700 mm over the level.
   - **Pairs.** Two faces 40–700 mm apart, running together over half the shorter, with nothing scanned between them, are a
     wall: the longest together first. Something scanned between them still makes a wall when they are at most 450 mm apart
     and run together 1.5 m at least (a facade's window recesses hold blinds' boxes, frames and glass): less sure, with why.
-    With nothing between, old masonry up to 1 m thick pairs too, its faces together 1.5 m at least; pairs with nothing
-    between go first. Two faces don't pair when one runs on down under the band (along half of it) and the other hangs
+    Old masonry up to 1.8 m thick pairs too, its faces together 0.8 m at least (its doors and vaults' springs break them),
+    with nothing scanned between them farther than 100 mm in from either (hand-plastered faces stray), and no floor seen
+    round the storey's floor in their middle third over more of their length than doors take: a corridor's two sides have
+    their floor between. Pairs with nothing between go first. Two faces don't pair when one runs on down under the band (along half of it) and the other hangs
     (along a fifth at most): a wall's face, or a glazed front's, beside a lowered ceiling's step or a beam's side.
   - **Seen from one side.** A face left alone is a wall seen from one side, its body behind the face, away from the room
     it was scanned from. Which side that is, in order:
