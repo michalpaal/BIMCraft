@@ -21,7 +21,7 @@ use crate::{
 const KEY: &str = "sk-test-0123456789abcdef";
 
 fn run(s: &mut Session, name: &str, args: Value) -> Result<Value, String> {
-    tools::run(s, &Call { id: "c".into(), name: name.into(), args }, Access::Edit)
+    tools::run(s, &Call { id: "c".into(), name: name.into(), args }, Access::Edit, false)
 }
 
 fn count(s: &mut Session, category: &str) -> u64 {
@@ -52,7 +52,7 @@ fn anthropic_reads_one_tool_call_and_sends_its_answer_back_by_id() {
     let r = anthropic::parse(200, &anthropic_reply(content.clone(), "tool_use")).unwrap();
     assert_eq!(r.text, "Drawing.");
     assert_eq!(r.calls, vec![Call { id: "toolu_01".into(), name: "execute".into(), args: serde_json::from_str(WALL).unwrap() }]);
-    let done = Done { id: "toolu_01".into(), name: "execute".into(), text: "{\"id\":100200}".into(), error: false };
+    let done = Done { id: "toolu_01".into(), name: "execute".into(), text: "{\"id\":100200}".into(), error: false, image: None };
     let sent = anthropic::request("claude-sonnet-5-5", KEY, &[Msg::user("a wall"), Msg::Assistant(r), Msg::Results(vec![done])]);
     let body: Value = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(body["model"], "claude-sonnet-5-5");
@@ -124,7 +124,7 @@ fn openai_reads_a_tool_call_and_replays_only_what_can_be_replayed() {
     ]);
     let r = openai::parse(200, &openai_reply(output, "completed")).unwrap();
     assert_eq!(r.calls, vec![Call { id: "call_1".into(), name: "execute".into(), args: serde_json::from_str(WALL).unwrap() }]);
-    let done = Done { id: "call_1".into(), name: "execute".into(), text: "ok".into(), error: false };
+    let done = Done { id: "call_1".into(), name: "execute".into(), text: "ok".into(), error: false, image: None };
     let sent = openai::request("gpt-6-astra", KEY, &[Msg::user("a wall"), Msg::Assistant(r), Msg::Results(vec![done])]);
     let body: Value = serde_json::from_str(&sent.body).unwrap();
     assert_eq!((&body["store"], &body["model"]), (&json!(false), &json!("gpt-6-astra")));
@@ -149,7 +149,7 @@ fn openai_reads_two_tool_calls_and_keeps_bad_arguments_for_the_tool_to_refuse() 
     assert_eq!(r.calls.len(), 2);
     assert_eq!(r.calls[1].args, json!("{not json"));
     let mut s = Session::new();
-    assert!(tools::run(&mut s, &r.calls[1], Access::Edit).unwrap_err().contains("JSON object"));
+    assert!(tools::run(&mut s, &r.calls[1], Access::Edit, false).unwrap_err().contains("JSON object"));
 }
 
 #[test]
@@ -185,8 +185,8 @@ fn gemini_reads_a_tool_call_and_sends_back_its_signature_and_an_answer_by_id() {
     let parts = json!([{"functionCall": {"name": "execute", "args": serde_json::from_str::<Value>(WALL).unwrap(), "id": "c1"}, "thoughtSignature": "sig"}]);
     let r = gemini::parse(200, &gemini_reply(parts, "STOP")).unwrap();
     assert_eq!(r.calls, vec![Call { id: "c1".into(), name: "execute".into(), args: serde_json::from_str(WALL).unwrap() }]);
-    let done = vec![Done { id: "c1".into(), name: "execute".into(), text: "ok".into(), error: false }];
-    let nameless = vec![Done { id: String::new(), name: "inspect_model".into(), text: "boom".into(), error: true }];
+    let done = vec![Done { id: "c1".into(), name: "execute".into(), text: "ok".into(), error: false, image: None }];
+    let nameless = vec![Done { id: String::new(), name: "inspect_model".into(), text: "boom".into(), error: true, image: None }];
     let sent =
         gemini::request("gemini-3.8-flash", KEY, &[Msg::user("a wall"), Msg::Assistant(r), Msg::Results(done), Msg::Results(nameless)]);
     let body: Value = serde_json::from_str(&sent.body).unwrap();
@@ -253,7 +253,7 @@ fn openrouter_reads_a_tool_call_and_replays_it_but_not_its_reasoning() {
     let r = openrouter::parse(200, &openrouter_reply(message, "tool_calls")).unwrap();
     assert_eq!(r.text, "Drawing.");
     assert_eq!(r.calls, vec![Call { id: "call_1".into(), name: "execute".into(), args: serde_json::from_str(WALL).unwrap() }]);
-    let done = Done { id: "call_1".into(), name: "execute".into(), text: "{\"id\":100200}".into(), error: false };
+    let done = Done { id: "call_1".into(), name: "execute".into(), text: "{\"id\":100200}".into(), error: false, image: None };
     let sent = openrouter::request("openai/gpt-6.2-astra", KEY, &[Msg::user("a wall"), Msg::Assistant(r), Msg::Results(vec![done])]);
     let body: Value = serde_json::from_str(&sent.body).unwrap();
     assert_eq!((body["model"].as_str(), body["messages"][0]["role"].as_str()), (Some("openai/gpt-6.2-astra"), Some("system")));
@@ -280,7 +280,7 @@ fn openrouter_reads_two_tool_calls_and_keeps_bad_arguments_for_the_tool_to_refus
     assert_eq!(r.calls.len(), 2);
     assert_eq!(r.calls[1].args, json!("{not json"));
     let mut s = Session::new();
-    assert!(tools::run(&mut s, &r.calls[1], Access::Edit).unwrap_err().contains("JSON object"));
+    assert!(tools::run(&mut s, &r.calls[1], Access::Edit, false).unwrap_err().contains("JSON object"));
 }
 
 #[test]
@@ -341,7 +341,7 @@ fn a_key_or_model_that_is_no_key_or_model_never_reaches_a_request() {
 #[test]
 fn every_provider_lists_models_the_ids_of_which_pass() {
     for p in Provider::ALL {
-        assert!(p.models().iter().all(|m| model_ok(m)), "{p:?}");
+        assert!(p.models().iter().all(|m| crate::model_ok_for(p, m)), "{p:?}");
         assert_eq!(Provider::from_key(p.key()), Some(p));
     }
     assert_eq!(Provider::Anthropic.default_model(), "claude-sonnet-5-5");
@@ -350,8 +350,9 @@ fn every_provider_lists_models_the_ids_of_which_pass() {
 // ---------- the network ----------
 
 #[test]
-fn the_assistant_talks_to_its_four_hosts_over_https_and_to_nothing_else() {
+fn the_assistant_talks_to_its_five_hosts_over_https_and_to_nothing_else() {
     for yes in [
+        "https://api.x.ai/v1/chat/completions",
         "https://api.anthropic.com/v1/messages",
         "https://api.openai.com/v1/responses",
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
@@ -448,7 +449,7 @@ fn execute_makes_a_wall_and_a_failed_command_changes_nothing() {
     assert!(run(&mut s, "execute", json!({})).unwrap_err().contains("command"));
     assert!(run(&mut s, "execute", json!({"command": "wall", "params": [1]})).unwrap_err().contains("JSON object"));
     assert!(run(&mut s, "nope", json!({})).unwrap_err().contains("unknown tool"));
-    assert!(tools::run(&mut s, &Call { id: "c".into(), name: "execute".into(), args: json!([1]) }, Access::Edit).is_err());
+    assert!(tools::run(&mut s, &Call { id: "c".into(), name: "execute".into(), args: json!([1]) }, Access::Edit, false).is_err());
 }
 
 #[test]
@@ -507,7 +508,7 @@ fn what_would_touch_a_file_or_replace_the_project_or_make_a_picture_is_refused()
 fn a_session_that_may_only_read_is_read_through_the_tools_too() {
     let mut s = Session::new();
     let call = Call { id: "c".into(), name: "execute".into(), args: json!({"command": "wall", "params": {"points": [[0, 0], [4000, 0]]}}) };
-    assert!(tools::run(&mut s, &call, Access::Read).is_err());
+    assert!(tools::run(&mut s, &call, Access::Read, false).is_err());
     assert_eq!(count(&mut s, "wall"), 0);
 }
 
@@ -516,8 +517,20 @@ fn a_long_result_is_cut_where_a_character_ends_and_says_so() {
     let long = json!({"text": "é".repeat(crate::MAX_RESULT)});
     let text = tools::to_text(&long);
     assert!(text.len() < crate::MAX_RESULT + 200, "{}", text.len());
-    assert!(text.contains("more bytes left out"));
+    assert!(text.contains("bytes left out"));
     assert_eq!(tools::to_text(&json!({"a": 1})), r#"{"a":1}"#);
+    // An object too long loses its biggest members first, whatever their names: scan_walls' walls go, its long list of what it
+    // dropped is said to be left out.
+    let walls: Vec<Value> = (0..20).map(|k| json!({"key": k, "from": [0, k * 1000], "to": [5000, k * 1000]})).collect();
+    let dropped: Vec<Value> = (0..2000).map(|k| json!({"why": "seen from one side and under a metre long", "at": k})).collect();
+    let reply = json!({"band": [800, 1600], "columns": [], "dropped": dropped, "walls": walls});
+    let text = tools::to_text(&reply);
+    let back: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(back["walls"].as_array().map(Vec::len), Some(20), "{text}");
+    assert!(back["dropped"].as_str().unwrap().contains("left out"));
+    // A text that still won't fit is cut, and says so.
+    let many = json!({"a": "x".repeat(crate::MAX_RESULT), "b": "y".repeat(crate::MAX_RESULT)});
+    assert!(tools::to_text(&many).len() <= crate::MAX_RESULT + 200);
     assert_eq!(clip("héllo", 2), "hé…");
     assert_eq!(clip("hi", 5), "hi");
 }

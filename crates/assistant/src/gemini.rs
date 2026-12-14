@@ -20,13 +20,25 @@ pub fn request(model: &str, key: &str, history: &[Msg]) -> Request {
                 |mime, b64| json!({"inlineData": {"mimeType": mime, "data": b64}}),
             )}),
             Msg::Assistant(reply) => reply.raw.clone(),
-            Msg::Results(done) => json!({"role": "user", "parts": done.iter().map(|d| {
-                let mut call = json!({"name": d.name, "response": if d.error { json!({"error": d.text}) } else { json!({"result": d.text}) }});
-                if !d.id.is_empty() {
-                    call["id"] = json!(d.id);
-                }
-                json!({"functionResponse": call})
-            }).collect::<Vec<_>>()}),
+            Msg::Results(done) => {
+                let mut parts: Vec<Value> = done
+                    .iter()
+                    .map(|d| {
+                        let mut call =
+                            json!({"name": d.name, "response": if d.error { json!({"error": d.text}) } else { json!({"result": d.text}) }});
+                        if !d.id.is_empty() {
+                            call["id"] = json!(d.id);
+                        }
+                        json!({"functionResponse": call})
+                    })
+                    .collect();
+                // The pictures after the responses, in the same turn.
+                parts.extend(
+                    crate::pictures(done, |png| json!({"inlineData": {"mimeType": "image/png", "data": png}}), |t| json!({"text": t}))
+                        .unwrap_or_default(),
+                );
+                json!({"role": "user", "parts": parts})
+            }
         })
         .collect();
     let declarations: Vec<Value> = tools::all()

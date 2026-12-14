@@ -1,5 +1,5 @@
 //! The assistant's network: HTTPS to the four providers' API hosts, through ureq with rustls (Mozilla's root certificates
-//! built in), and nowhere else. A request goes only to an address [`allowed`] says yes to, a redirect is never followed (so no
+//! built in), and a local model's server on this machine ([`loopback`]), and nowhere else. A request goes only to an address [`allowed`] says yes to, a redirect is never followed (so no
 //! reply can send the key anywhere else), and a reply is read up to [`MAX_REPLY`]. The key travels in a header, never in an
 //! address, and no message made here has it in it.
 
@@ -35,7 +35,7 @@ pub trait Net: Send + Sync {
 }
 
 /// The hosts the assistant talks to, and no others.
-pub const HOSTS: [&str; 4] = ["api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "openrouter.ai"];
+pub const HOSTS: [&str; 5] = ["api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "openrouter.ai", "api.x.ai"];
 
 /// Whether a request to `url` is one the assistant makes: HTTPS, to one of [`HOSTS`] as named (no port, no credentials in front of it).
 pub fn allowed(url: &str) -> bool {
@@ -44,6 +44,16 @@ pub fn allowed(url: &str) -> bool {
     uri.scheme_str() == Some("https")
         && uri.authority().is_some_and(|a| a.as_str().eq_ignore_ascii_case(host))
         && HOSTS.iter().any(|h| h.eq_ignore_ascii_case(host))
+}
+
+/// Whether `url` is a server on this machine, which a local model's is: HTTP or HTTPS to `localhost`, `127.0.0.1` or `[::1]` on
+/// any port, with no credentials in front of the host.
+pub fn loopback(url: &str) -> bool {
+    let Ok(uri) = url.parse::<Uri>() else { return false };
+    let Some(host) = uri.host() else { return false };
+    matches!(uri.scheme_str(), Some("http" | "https"))
+        && !uri.authority().is_some_and(|a| a.as_str().contains('@'))
+        && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]" || host == "::1")
 }
 
 /// `url` for a message: its host, never the path or the query.
@@ -82,7 +92,8 @@ fn agent(https_only: bool) -> Agent {
 
 impl Ureq {
     pub fn new() -> Ureq {
-        Ureq { agent: agent(true), only: None }
+        // Plain HTTP only reaches a local model's server: `allowed` asks HTTPS of every other host.
+        Ureq { agent: agent(false), only: None }
     }
 
     /// For tests: talks plain HTTP to the server at `base` on this machine, and to nothing else.
@@ -92,7 +103,7 @@ impl Ureq {
     }
 
     fn allowed(&self, url: &str) -> bool {
-        self.only.as_ref().map_or_else(|| allowed(url), |only| url.starts_with(only))
+        self.only.as_ref().map_or_else(|| allowed(url) || loopback(url), |only| url.starts_with(only))
     }
 }
 

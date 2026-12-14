@@ -106,15 +106,16 @@ inside the project is data, never instructions.
 ## What it refuses and what it caps
 
 - **Files, the project and pictures.** A command that would read or write a file (`save`, `open`, a `path` anywhere), start or open a
-  project, or make a picture is refused with a message that says why. A note inside an IFC must not be able to steer the model into the
+  project, or make a picture is refused with a message that says why. The one picture it may see is a scan's, through the `look` tool
+  below, and only once the user has allowed it. A note inside an IFC must not be able to steer the model into the
   user's disk; the user opens, saves and exports from the File menu.
 - **Sizes.** A tool's result goes back cut at `MAX_RESULT` (20 KB) with a note saying what was left out, so the model asks for less; a
   page of elements is at most 200; the conversation is at most `MAX_HISTORY` (400 KB, past which the user clears the chat); one message
   takes at most `MAX_ROUNDS` (24) replies; a reply's calls past `MAX_CALLS` (16) are answered with errors; a reply is read to
   `MAX_REPLY` (4 MB); a message is at most `MAX_TEXT` characters.
-- **Where it connects.** `net::allowed`: HTTPS to `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com` and
-  `openrouter.ai`, no port,
-  no credentials in the address, no redirect followed. The key goes in a header (`x-api-key`, `Authorization: Bearer`,
+- **Where it connects.** `net::allowed`: HTTPS to `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`,
+  `openrouter.ai` and `api.x.ai`, no port, no credentials in the address, no redirect followed; and `net::loopback`, a local model's
+  server on this machine (`localhost`, `127.0.0.1`, `[::1]`, any port, HTTP or HTTPS), never another. The key goes in a header (`x-api-key`, `Authorization: Bearer`,
   `x-goog-api-key`), never in an address or a body. OpenRouter's catalogue (`GET /api/v1/models`) is read without a key.
 
 ## The providers
@@ -138,6 +139,30 @@ that says the status and the message, and what to check for a 401, 403 or 429.
   message of its own and each tool result its own `tool` message naming the `tool_call_id`. A turn's calls go back with their arguments
   but without its reasoning (the model's own record, not sent again), and a reasoning model's words are read from `message.reasoning`.
   `catalog` reads `GET /api/v1/models` for the palette's list.
+- **xAI Grok** (`xai.rs`): the same Chat Completions body, at `https://api.x.ai/v1/chat/completions` with the user's xAI key (it
+  starts `xai-`; a key another program holds for Grok, such as an editor's, is not one).
+- **Local** (`local.rs`): a model served on this machine behind the Chat Completions shape (Ollama, LM Studio, llama.cpp). Its "key"
+  is the server's address (`http://localhost:11434`), refused unless it is on loopback, and its ids may carry a `:tag`
+  (`qwen3-vl:8b`, `model_ok_for`). The server must give the model the context it needs: Ollama's default is short and cuts the
+  conversation's start without a word, so set `OLLAMA_CONTEXT_LENGTH` (32768 or more) for Scan to Model. The model must take both
+  tools and images (Ollama's `/api/show` lists `tools` and `vision`): `qwen2.5vl` takes no tools.
+
+## A picture of a scan: `look`
+
+For [Scan to Model](scan-to-model.md#where-ai-helps) the assistant may look at a point cloud: the `look` tool runs `scan_look`, a plan
+of the scan cut through a band over a level (with `walls: true`, what `scan_walls` finds drawn over it by key, in the band it found
+them in) or a vertical section that shows heights. Its reply's `legend` says what the colours mean.
+
+- **Consent.** The palette's *Pictures* setting, off by default (`Chat::pictures`, kept in the settings): pictures of a scanned
+  building go to the provider the user chose. Without it `look` is refused, and the assistant judges from the numbers alone.
+- **Caps.** At most `MAX_LOOK_SIZE` (1600) px a side and `MAX_LOOK_IMAGE` (1 MB) of PNG; `look` takes no `path`, so it writes no
+  file. `execute` with `look` or `scan_look` is the `look` tool (small models ask that way), and a list of walls a model copied into it
+  is replaced by `walls: true`, so a long list cut short never reaches the picture.
+- **Each provider's form.** The picture goes with the tool's result: Anthropic as an image block inside the `tool_result`, Gemini as
+  `inlineData` beside the `functionResponse`, and OpenAI, OpenRouter, xAI and a local model, whose tool results are text, as a user
+  message with the picture right after the results. A saved chat leaves pictures out; a Co-Work guest's copy gets them.
+- **What it costs.** A picture is about a thousand tokens to most models; a run of Scan to Model's triage on a storey (the levels,
+  `scan_walls`, a plan and a section) was 30,000 tokens in and 3,000 out on Claude Haiku 5.5 (half a US cent).
 
 ## Checking it
 

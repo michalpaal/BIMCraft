@@ -105,7 +105,13 @@ pub(crate) fn msg_json_with(m: &Msg, pictures: bool) -> Value {
             json!({"t": "assistant", "thinking": r.thinking, "text": r.text, "calls": calls, "raw": r.raw, "usage": [r.usage.input, r.usage.output]})
         }
         Msg::Results(done) => {
-            let done: Vec<Value> = done.iter().map(|d| json!({"id": d.id, "name": d.name, "text": d.text, "error": d.error})).collect();
+            let done: Vec<Value> = done
+                .iter()
+                .map(|d| match &d.image {
+                    Some(png) if pictures => json!({"id": d.id, "name": d.name, "text": d.text, "error": d.error, "png": png}),
+                    _ => json!({"id": d.id, "name": d.name, "text": d.text, "error": d.error}),
+                })
+                .collect();
             json!({"t": "results", "done": done})
         }
     }
@@ -146,7 +152,21 @@ pub(crate) fn msg_from(v: &Value) -> Option<Msg> {
             v["done"]
                 .as_array()?
                 .iter()
-                .map(|d| Some(Done { id: text(d, "id")?, name: text(d, "name")?, text: text(d, "text")?, error: d["error"].as_bool()? }))
+                .map(|d| {
+                    // A picture is base64, no bigger than `look` sends.
+                    let image = match d.get("png") {
+                        None => None,
+                        Some(v) => Some(
+                            v.as_str()
+                                .filter(|b| {
+                                    b.len() <= crate::MAX_LOOK_IMAGE
+                                        && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+                                })?
+                                .to_string(),
+                        ),
+                    };
+                    Some(Done { id: text(d, "id")?, name: text(d, "name")?, text: text(d, "text")?, error: d["error"].as_bool()?, image })
+                })
                 .collect::<Option<_>>()?,
         ),
         _ => return None,

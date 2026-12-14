@@ -1049,7 +1049,11 @@ fn ask_model(provider: Provider, net: &dyn Net, model: &str, key: &str, prompt: 
             return Ok(reply.text);
         }
         let no = "This task has no tools: answer with the JSON object only.";
-        let done = reply.calls.iter().map(|c| Done { id: c.id.clone(), name: c.name.clone(), text: no.into(), error: true }).collect();
+        let done = reply
+            .calls
+            .iter()
+            .map(|c| Done { id: c.id.clone(), name: c.name.clone(), text: no.into(), error: true, image: None })
+            .collect();
         history.push(Msg::Assistant(reply));
         history.push(Msg::Results(done));
     }

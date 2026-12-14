@@ -33,7 +33,16 @@ pub fn request(model: &str, key: &str, history: &[Msg]) -> Request {
                     .cloned(),
             ),
             Msg::Results(done) => {
-                input.extend(done.iter().map(|d| json!({"type": "function_call_output", "call_id": d.id, "output": d.text})))
+                input.extend(done.iter().map(|d| json!({"type": "function_call_output", "call_id": d.id, "output": d.text})));
+                // A call's output is text: its picture follows as the user's.
+                let pictures = crate::pictures(
+                    done,
+                    |png| json!({"type": "input_image", "image_url": format!("data:image/png;base64,{png}")}),
+                    |t| json!({"type": "input_text", "text": t}),
+                );
+                if let Some(parts) = pictures {
+                    input.push(json!({"role": "user", "content": parts}));
+                }
             }
         }
     }

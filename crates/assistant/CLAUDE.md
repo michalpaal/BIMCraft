@@ -1,6 +1,6 @@
 # bimcraft-assistant
 
-The AI chat of the desktop: a conversation with a model (Anthropic, OpenAI, Google or OpenRouter, the user's choice and the user's key) that manages
+The AI chat of the desktop: a conversation with a model (Anthropic, OpenAI, Google, OpenRouter, xAI or one on this machine, the user's choice and the user's key) that manages
 the project open in the window through the commands, and the second code that reaches the network (the first is
 [`bimcraft-update`](../update/CLAUDE.md)). `apps/bimcraft` attaches `net::Ureq` and `crates/ui-egui` draws the palette
 (`assistant.rs` there); the core, the CLI and the MCP server do not depend on this crate, and a test in `crates/update` reads every
@@ -10,14 +10,17 @@ What comes from the network is hostile, and what goes out is the user's:
 
 - A reply is read up to `MAX_REPLY` and parsed leniently; one that is not what the provider documents is an `Err` for the chat to show,
   never a panic. A tool call's arguments are checked before anything runs (`tools::run`).
-- Requests go only to the four hosts (`net::allowed`: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com` and
-  `openrouter.ai`), over HTTPS, with no redirect followed; the key travels in a header and is in
+- Requests go only to the five hosts (`net::allowed`: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`,
+  `openrouter.ai` and `api.x.ai`), over HTTPS, or to a local model's server on loopback (`net::loopback`), with no redirect followed; the key travels in a header and is in
   no address, no message and no `Debug` (`Request`'s prints no headers). A key or model id with odd characters never reaches a header
   or an address (`key_ok`, `model_ok`).
 - What goes out is capped: a tool result (`MAX_RESULT`), the conversation (`MAX_HISTORY`), the replies one message may take
   (`MAX_ROUNDS`) and the calls honoured in one reply (`MAX_CALLS`).
 - The tools run on the window's session through `bridge::run`, as a connected agent's do, and refuse what reads or writes a file, what
-  replaces the project and what makes a picture: a note inside the project must not steer the model into the user's disk.
+  replaces the project and what makes a picture: a note inside the project must not steer the model into the user's disk. The one
+  exception is `look`, a scan's picture (`scan_look` with no `path`), behind the user's consent (`Chat::pictures`) and capped
+  (`MAX_LOOK_SIZE`, `MAX_LOOK_IMAGE`); its PNG rides in `Done::image`, which each provider sends in its own form and a saved chat
+  leaves out ([the assistant](../../docs/areas/assistant.md#a-picture-of-a-scan-look)).
 
 - The saved key (`seal.rs`) has two levels. `bc1`, the default, is sealed with AES-256-GCM under a key made from `BIMCRAFT_KEY_SECRET`, which
   the release workflow builds in from a repository secret (a public development secret otherwise): it is no secret from anyone who has the

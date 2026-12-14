@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use bimcraft_assistant::chat::{Pays, Remote};
-use bimcraft_assistant::{Attached, Line, Msg, Provider, Reply, Todo, complete, key_ok, model_ok, wire};
+use bimcraft_assistant::{Attached, Line, Msg, Provider, Reply, Todo, complete, key_ok, model_ok_for, wire};
 use bimcraft_cowork::live::{AiKey, payer};
 use egui::{Context, Id as UiId, RichText};
 use serde_json::{Value, json};
@@ -124,7 +124,7 @@ impl BimApp {
             }
             Some(Live::Guest(j)) => {
                 let lends = self.cowork_prefs.lending != Lending::Never && self.cowork_ai.lent != Some(false);
-                let has = a.chat.is_some() && key_ok(&a.key()) && model_ok(a.model.trim());
+                let has = a.chat.is_some() && key_ok(&a.key()) && model_ok_for(a.provider, a.model.trim());
                 j.ai_key(has.then(|| AiKey { provider: a.provider.key().into(), model: a.model.trim().into(), lends }));
                 let mut used = bimcraft_assistant::Usage::default();
                 self.cowork_ai.flights.retain(|(reference, rx)| match rx.try_recv() {
@@ -164,7 +164,7 @@ impl BimApp {
         if chat.busy() {
             return Err(t("The assistant is still answering: ask again when it is done").into());
         }
-        let host_key = key_ok(&a.key()) && model_ok(a.model.trim());
+        let host_key = key_ok(&a.key()) && model_ok_for(a.provider, a.model.trim());
         let nobody = || t("Nobody in the session has an AI key to answer with: set one in File > Settings > Assistant").to_string();
         let paying = payer(sender, host_key, !self.cowork_prefs.lend_key, h.keys()).ok_or_else(nobody)?;
         let (name, provider, model, pays) = if paying == 0 {

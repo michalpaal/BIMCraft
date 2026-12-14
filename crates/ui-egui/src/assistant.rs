@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bimcraft_assistant::net::Net;
-use bimcraft_assistant::{Chat, Line, Provider, Status, Todo, Usage, clip, key_ok, model_ok, seal};
+use bimcraft_assistant::{Chat, Line, Provider, Status, Todo, Usage, clip, key_ok, seal};
 use bimcraft_core::bridge::Access;
 use bimcraft_i18n::msg;
 use egui::{Color32, Context, Frame, Key, RichText, ScrollArea, Shape, Stroke, TextEdit, Ui, Vec2};
@@ -90,6 +90,8 @@ pub struct State {
     pub(crate) catalog_problem: Option<String>,
     /// What the user typed to narrow the catalogue, so a list of hundreds of ids stays usable.
     pub(crate) catalog_filter: String,
+    /// Whether the model may look at pictures of a scan (`look`): each goes to the provider, so it is off until the user turns it on.
+    pub pictures: bool,
 }
 
 impl Default for State {
@@ -118,6 +120,7 @@ impl Default for State {
             catalog_pending: None,
             catalog_problem: None,
             catalog_filter: String::new(),
+            pictures: false,
         }
     }
 }
@@ -143,7 +146,7 @@ impl State {
     pub(crate) fn unready(&self) -> Option<String> {
         if self.chat.is_none() {
             Some(t("The assistant needs the network, which this window was started without.").to_string())
-        } else if !model_ok(self.model.trim()) {
+        } else if !bimcraft_assistant::model_ok_for(self.provider, self.model.trim()) {
             Some(t("Give a model id: letters, digits, dots, dashes and a slash only.").to_string())
         } else if key_ok(&self.key()) {
             None
@@ -203,9 +206,12 @@ impl State {
     /// at the next start; the passphrase makes that encryption, which the user opens once a session.
     fn key_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let l = ui.label(t("API key:"));
+            // A local model's server takes no key: the box holds its address.
+            let local = self.provider == Provider::Local;
+            let l = ui.label(if local { t("Server address:") } else { t("API key:") });
             let width = ui.available_width();
-            let edit = TextEdit::singleline(&mut self.key.0).password(true).hint_text(self.provider.env());
+            let hint = if local { "http://localhost:11434" } else { self.provider.env() };
+            let edit = TextEdit::singleline(&mut self.key.0).password(!local).hint_text(hint);
             if ui.add_sized([width, 20.0], edit).labelled_by(l.id).changed() {
                 self.key_saved = false;
                 self.resave();
@@ -615,6 +621,12 @@ impl BimApp {
                 a.saved_rev = a.chat.as_ref().map_or(0, Chat::revision);
             }
         }
+        heading(ui, msg!("Pictures"));
+        ui.checkbox(&mut a.pictures, t("Let the assistant look at pictures of a scan"));
+        let said = msg!(
+            "For Scan to Model: the assistant may ask for a picture of a point cloud, a plan or a section with what was found drawn on it, to check it. Each picture goes to the provider with the rest of the chat. A local model's never leaves this computer."
+        );
+        ui.label(RichText::new(t(said)).small().color(pal().muted));
         ui.add_space(10.0);
         ui.label(
             RichText::new(t("The assistant sends your messages, and what it reads of the open project, to this provider, and only when you send a message. The Assistant palette (AI) asks once before the first."))
@@ -740,7 +752,7 @@ impl BimApp {
         let locked = a.locked() && a.env_key().is_none();
         let text = std::mem::take(&mut a.input);
         let Some(chat) = a.chat.as_mut() else { return };
-        if !model_ok(a.model.trim()) {
+        if !bimcraft_assistant::model_ok_for(a.provider, a.model.trim()) {
             chat.log.push(Line::Note(t("Give a model id: letters, digits, dots, dashes and a slash only.").to_string()));
             a.input = text;
             return;
@@ -756,7 +768,7 @@ impl BimApp {
             return;
         }
         a.agreed.insert(a.provider.key());
-        (chat.provider, chat.model) = (a.provider, a.model.trim().to_string());
+        (chat.provider, chat.model, chat.pictures) = (a.provider, a.model.trim().to_string(), a.pictures);
         let ctx = ctx.clone();
         chat.wake = Arc::new(move || ctx.request_repaint());
         chat.send(&text, &key);

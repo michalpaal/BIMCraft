@@ -16,7 +16,7 @@ use crate::net::Net;
 use crate::tools::{self, TODO, Todo, to_text};
 use crate::{
     Call, Done, LABEL, MAX_CALLS, MAX_FILES_TOTAL, MAX_HISTORY, MAX_ROUNDS, MAX_TEXT, Msg, Provider, Reply, Usage, clip, complete, key_ok,
-    model_ok,
+    model_ok_for,
 };
 
 /// How many lines of the log are kept.
@@ -90,6 +90,8 @@ pub struct Chat {
     unreported: Usage,
     /// Who paid for the conversation the model has (empty for this window's own key) and with what provider: another starts it afresh.
     pub(crate) paid: Option<(String, Provider)>,
+    /// Whether the user lets the model look at pictures of a scan (`look`): a setting of the window's, off until they turn it on.
+    pub pictures: bool,
 }
 
 impl Chat {
@@ -109,6 +111,7 @@ impl Chat {
             staged: 0,
             unreported: Usage::default(),
             paid: None,
+            pictures: false,
         }
     }
 
@@ -229,7 +232,7 @@ impl Chat {
         if text.chars().count() > MAX_TEXT {
             return self.note(format!("That message is longer than {MAX_TEXT} characters: shorten it."));
         }
-        if !model_ok(model) {
+        if !model_ok_for(provider, model) {
             return self.note("Give a key and a model id first.");
         }
         let paid = (payer.to_string(), provider);
@@ -281,6 +284,12 @@ impl Chat {
         }
         if self.history.iter().map(Msg::size).sum::<usize>() > MAX_HISTORY {
             return Err("Stopped: the conversation has grown past what is sent at once. Clear the chat to start a new one.".into());
+        }
+        if self.history.iter().map(Msg::file_bytes).sum::<usize>() > MAX_FILES_TOTAL {
+            return Err(
+                "Stopped: the files and pictures in this conversation are more than can be sent again. Clear the chat to start a new one."
+                    .into(),
+            );
         }
         let (provider, model, pays) = (turn.provider, turn.model.clone(), turn.pays.clone());
         let (net, history, wake) = (Arc::clone(&self.net), self.history.clone(), Arc::clone(&self.wake));
@@ -338,7 +347,7 @@ impl Chat {
         }
         // The calls are the edits of whoever asked: undo takes them back as theirs.
         let author = by.map(|by| session.author.replace(by));
-        let done = batch(session, &calls, access);
+        let done = batch(session, &calls, access, self.pictures);
         if let Some(author) = author {
             session.author = author;
         }
@@ -424,27 +433,31 @@ fn fold(history: &[Msg]) -> String {
 
 /// Runs a reply's calls as one transaction: a call that fails is told so and the others go on (a failed command has changed
 /// nothing), and a panic anywhere takes the whole batch back.
-fn batch(session: &mut Session, calls: &[Call], access: Access) -> Vec<Done> {
+fn batch(session: &mut Session, calls: &[Call], access: Access, pictures: bool) -> Vec<Done> {
     let mut done = Vec::with_capacity(calls.len());
     let ran = session.transaction(LABEL, |s| {
         for (i, call) in calls.iter().enumerate() {
             let result = if i < MAX_CALLS {
-                tools::run(s, call, access)
+                tools::run(s, call, access, pictures)
             } else {
                 Err(format!("only {MAX_CALLS} tool calls are run in one reply: ask again for the rest"))
             };
-            let (text, error) = match result {
-                Ok(v) => (to_text(&v), false),
-                Err(e) => (e, true),
+            let (text, error, image) = match result {
+                // A picture goes as a picture, the rest of the answer as text.
+                Ok(mut v) => {
+                    let image = v.as_object_mut().and_then(|o| o.remove("pngBase64")).and_then(|p| p.as_str().map(str::to_string));
+                    (to_text(&v), false, image)
+                }
+                Err(e) => (e, true, None),
             };
-            done.push(Done { id: call.id.clone(), name: call.name.clone(), text, error });
+            done.push(Done { id: call.id.clone(), name: call.name.clone(), text, error, image });
         }
         Ok(())
     });
     if let Err(e) = ran {
         return calls
             .iter()
-            .map(|c| Done { id: c.id.clone(), name: c.name.clone(), text: format!("taken back: {e}"), error: true })
+            .map(|c| Done { id: c.id.clone(), name: c.name.clone(), text: format!("taken back: {e}"), error: true, image: None })
             .collect();
     }
     done

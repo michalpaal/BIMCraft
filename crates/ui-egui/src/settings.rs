@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use egui::{Align, Color32, ComboBox, Context, Id as UiId, Layout, RichText, ScrollArea, ThemePreference, Ui, vec2};
 use serde_json::{Value, json};
 
-use bimcraft_assistant::{Provider, Usage, model_ok, seal};
+use bimcraft_assistant::{Provider, Usage, seal};
 
 use crate::BimApp;
 use crate::assistant::Secret;
@@ -167,6 +167,8 @@ pub struct Settings {
     pub assistant_sealed: Option<String>,
     /// Tokens the providers counted, by the project's file (none for one not yet saved): `usage_from` reads them back.
     pub assistant_usage: BTreeMap<String, Usage>,
+    /// Whether the Assistant may look at pictures of a scan (`look`), which go to its provider.
+    pub assistant_pictures: bool,
     /// Co-Work: the name the others see, where a host listens, whether it is visible on the network, whether guests may edit.
     pub cowork: crate::cowork::Prefs,
 }
@@ -174,7 +176,15 @@ pub struct Settings {
 impl Settings {
     /// The Assistant's part of the file: the key only as sealed, and the token counts only once there are any.
     fn assistant_json(&self) -> Value {
-        let mut v = json!({"provider": self.assistant_provider.key(), "model": self.assistant_model, "key_sealed": self.assistant_sealed});
+        let mut v = json!({
+            "provider": self.assistant_provider.key(),
+            "model": self.assistant_model,
+            "key_sealed": self.assistant_sealed,
+        });
+        // Written only once allowed, so a file stays as it was for whoever never turned it on.
+        if self.assistant_pictures {
+            v["pictures"] = json!(true);
+        }
         if !self.assistant_usage.is_empty() {
             v["usage"] =
                 self.assistant_usage.iter().map(|(k, u)| (k.clone(), json!([u.input, u.output]))).collect::<serde_json::Map<_, _>>().into();
@@ -296,13 +306,17 @@ impl Settings {
             agents_port: v["agents"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(base.agents_port),
             agents_edit: v["agents"]["edit"].as_bool().unwrap_or(base.agents_edit),
             assistant_provider: v["assistant"]["provider"].as_str().and_then(Provider::from_key).unwrap_or(base.assistant_provider),
-            assistant_model: v["assistant"]["model"].as_str().filter(|m| model_ok(m)).map_or(base.assistant_model, str::to_string),
+            assistant_model: v["assistant"]["model"]
+                .as_str()
+                .filter(|m| Provider::ALL.iter().any(|p| bimcraft_assistant::model_ok_for(*p, m)))
+                .map_or(base.assistant_model, str::to_string),
             // A text that is no sealed key (a damaged file, a hand's edit, the plain key an earlier build kept) is none.
             assistant_sealed: match v["assistant"].get("key_sealed") {
                 None => base.assistant_sealed,
                 Some(sealed) => sealed.as_str().filter(|s| seal::well_formed(s)).map(str::to_string),
             },
             assistant_usage: usage_from(&v["assistant"]["usage"], base.assistant_usage),
+            assistant_pictures: v["assistant"]["pictures"].as_bool().unwrap_or(base.assistant_pictures),
             cowork: crate::cowork::Prefs::from_json(&v["cowork"], base.cowork),
         }
     }
@@ -547,6 +561,7 @@ impl BimApp {
         let a = &mut self.assistant;
         (a.provider, a.model, a.sealed) = (kept.assistant_provider, kept.assistant_model.clone(), kept.assistant_sealed.clone());
         a.usage = kept.assistant_usage.clone();
+        a.pictures = kept.assistant_pictures;
         // A saved key is opened for the session, unless it is under a passphrase: then it stays locked until the user types it. One this build
         // cannot open (another kind of build saved it, or the file was changed) is forgotten, and the user types it again.
         (a.protect, a.key_saved) = (false, false);
@@ -622,6 +637,7 @@ impl BimApp {
             assistant_model: self.assistant.model.clone(),
             assistant_sealed: self.assistant.sealed.clone(),
             assistant_usage: self.assistant.usage.clone(),
+            assistant_pictures: self.assistant.pictures,
             cowork: self.cowork_prefs.clone(),
         }
     }

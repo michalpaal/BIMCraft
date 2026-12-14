@@ -34,7 +34,7 @@ fn the_chat_goes_between_windows_whole_pictures_and_all() {
     let history = vec![
         Msg::User("draw a wall".into(), vec![picture.clone(), text.clone()]),
         Msg::Assistant(reply("on it", vec![wall_call()])),
-        Msg::Results(vec![Done { id: "c1".into(), name: "execute".into(), text: "{\"id\": 100004}".into(), error: false }]),
+        Msg::Results(vec![Done { id: "c1".into(), name: "execute".into(), text: "{\"id\": 100004}".into(), error: false, image: None }]),
     ];
     let back = wire::history_from(&serde_json::from_str(&wire::history(&history).to_string()).unwrap()).unwrap();
     assert_eq!(back, history, "the picture too, which a saved chat leaves out");
