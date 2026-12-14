@@ -496,6 +496,12 @@ fn scan_look_draws_the_scan_cut_through_a_storey_with_the_proposed_walls_and_a_g
     assert_eq!(found["proposed"], json!(walls.as_array().unwrap().len()), "{found}");
     assert_eq!(found["band"], walls_reply["band"], "the picture cuts the band the walls were found in");
     assert!(s.execute("scan_look", &json!({"cloud": id, "walls": true, "section": {"from": [0, 0], "to": [5000, 0]}})).is_err());
+    // Both replies give the band as elevations: on a level that is not at 0 the picture still cuts where the walls were found.
+    let raised = run(&mut s, "level", json!({"elevation": 300.0, "name": "Raised"}))["id"].as_u64().unwrap();
+    let walls_up = run(&mut s, "scan_walls", json!({"cloud": id, "level": raised}));
+    let up = run(&mut s, "scan_look", json!({"cloud": id, "level": raised, "walls": true, "size": 400}));
+    assert_eq!(up["band"], walls_up["band"], "{up} {walls_up}");
+    assert!(up["points"].as_u64().unwrap() > 0, "{up}");
     // The legend says how a sloping surface the band cuts looks, so it is not taken for walls.
     assert!(found["legend"].as_str().unwrap().contains("a sloping surface"), "{found}");
     // A level given by its elevation is refused with the levels by id, so an agent can pick one.

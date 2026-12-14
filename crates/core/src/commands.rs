@@ -12364,9 +12364,10 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
                 ask["band"] = json!(b);
             }
             let found = scan_walls(s, &ask).map_err(|e| bad(c, format!("`walls: true` runs scan_walls, which failed: {e}")))?;
-            // The picture cuts the band the walls were found in, so what is drawn over it is what it shows.
+            // The picture cuts the band the walls were found in, so what is drawn over it is what it shows; scan_walls gives it as
+            // elevations, and `band` is over the level.
             if let (Some(lo), Some(hi)) = (found["band"][0].as_f64(), found["band"][1].as_f64()) {
-                band = [lo, hi];
+                band = [lo - base, hi - base];
             }
             marks_of(found["walls"].as_array().map_or(&[][..], Vec::as_slice))?
         }
