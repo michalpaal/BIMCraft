@@ -464,6 +464,88 @@ fn porch() -> Vec<Face> {
 }
 
 #[test]
+fn scan_look_draws_the_scan_cut_through_a_storey_with_the_proposed_walls_and_a_grid_in_millimetres() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "look", 25.0, false);
+    let level = s.model.levels()[0].0;
+    let walls_reply = run(&mut s, "scan_walls", json!({"cloud": id, "level": level}));
+    let walls = walls_reply["walls"].clone();
+    let before = (s.model.elements.len(), run(&mut s, "inspect", json!({}))["history"].clone());
+    let r = run(&mut s, "scan_look", json!({"cloud": id, "level": level, "walls": walls, "size": 800}));
+    assert_eq!((s.model.elements.len(), run(&mut s, "inspect", json!({}))["history"].clone()), before, "it changes nothing");
+    let png = crate::texture::unbase64(r["pngBase64"].as_str().unwrap()).unwrap();
+    let pm = tiny_skia::Pixmap::decode_png(&png).unwrap();
+    assert!(pm.width().max(pm.height()) == 800, "{} x {}", pm.width(), pm.height());
+    // Where a model point lands: from the reply's corner and scale.
+    let (x0, y1, k) = (r["box"][0][0].as_f64().unwrap(), r["box"][1][1].as_f64().unwrap(), r["mm_per_px"].as_f64().unwrap());
+    let px = |x: f64, y: f64| -> [u8; 3] {
+        let (i, j) = (((x - x0) / k) as u32, ((y1 - y) / k) as u32);
+        let c = pm.pixel(i, j).unwrap();
+        [c.red(), c.green(), c.blue()]
+    };
+    // The south wall's inner face scanned, dark; the room's middle, under the band, empty and pale.
+    let dark = |c: [u8; 3]| c.iter().map(|v| u32::from(*v)).sum::<u32>() < 450;
+    assert!((-2..=2).any(|d| dark(px(5000.0, f64::from(d) * k))), "the wall's face at y 0");
+    assert!(!dark(px(3000.0, 2500.0)), "the room's middle");
+    // A proposed wall drawn in colour along its axis: the partition on x 6000.
+    let coloured = |c: [u8; 3]| c.iter().max().unwrap() - c.iter().min().unwrap() > 80;
+    assert!((-3..=3).any(|d| coloured(px(6000.0 + f64::from(d) * k, 6000.0))), "the partition proposed");
+    assert!(r["grid"].as_f64().unwrap() >= 500.0 && r["band"].is_array(), "{r}");
+    // `walls: true` runs scan_walls itself and draws what it finds, the same picture.
+    let found = run(&mut s, "scan_look", json!({"cloud": id, "level": level, "walls": true, "size": 800}));
+    assert_eq!(found["proposed"], json!(walls.as_array().unwrap().len()), "{found}");
+    assert_eq!(found["band"], walls_reply["band"], "the picture cuts the band the walls were found in");
+    assert!(s.execute("scan_look", &json!({"cloud": id, "walls": true, "section": {"from": [0, 0], "to": [5000, 0]}})).is_err());
+    // The legend says how a sloping surface the band cuts looks, so it is not taken for walls.
+    assert!(found["legend"].as_str().unwrap().contains("a sloping surface"), "{found}");
+    // A level given by its elevation is refused with the levels by id, so an agent can pick one.
+    let e = s.execute("scan_look", &json!({"cloud": id, "level": 0})).unwrap_err();
+    assert!(e.contains(&format!("{level} (")) && e.contains("at 0 mm"), "{e}");
+    // A picture of nothing says so, and where to look instead.
+    let empty = run(
+        &mut s,
+        "scan_look",
+        json!({"cloud": id, "level": level, "section": {"from": [90000, 90000], "to": [95000, 90000]}, "size": 300}),
+    );
+    assert!(empty["points"] == json!(0) && empty["note"].as_str().is_some_and(|n| n.contains("no points")), "{empty}");
+    // What it can't take.
+    for bad in [
+        json!({"cloud": id, "box": [[0, 0], [50, 50]]}),
+        json!({"cloud": id, "level": level, "size": 1e9}),
+        json!({"cloud": id, "level": level, "walls": "x"}),
+        json!({"cloud": id, "section": {"from": [0, 0], "to": [0, 0]}}),
+        json!({"cloud": id, "section": {"from": [0, 0], "to": [5000, 0], "depth": -1}}),
+    ] {
+        assert!(s.execute("scan_look", &bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn scan_look_cuts_a_section_through_the_scan_with_its_heights_and_the_levels_drawn() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "look-section", 25.0, false);
+    // Across the house west to east at y 2500: the floor and the ceiling are lines, the walls at x 0, 6000 and 10000 stand.
+    let r =
+        run(&mut s, "scan_look", json!({"cloud": id, "section": {"from": [-1000, 2500], "to": [11000, 2500], "depth": 200}, "size": 900}));
+    let pm = tiny_skia::Pixmap::decode_png(&crate::texture::unbase64(r["pngBase64"].as_str().unwrap()).unwrap()).unwrap();
+    let (z1, k) = (r["heights"][1].as_f64().unwrap(), r["mm_per_px"].as_f64().unwrap());
+    let px = |along: f64, z: f64| -> [u8; 3] {
+        let c = pm.pixel((along / k) as u32, ((z1 - z) / k) as u32).unwrap();
+        [c.red(), c.green(), c.blue()]
+    };
+    let dark = |c: [u8; 3]| c.iter().map(|v| u32::from(*v)).sum::<u32>() < 450;
+    let near = |along: f64, z: f64, da: i32, dz: i32| {
+        (-da..=da).any(|i| (-dz..=dz).any(|j| dark(px(along + f64::from(i) * k, z + f64::from(j) * k))))
+    };
+    assert!(near(4000.0, 0.0, 0, 2), "the floor at z 0");
+    assert!(near(1000.0 + 6000.0, 1500.0, 8, 0), "the partition at x 6000 stands at 1500 (its faces 90 mm each side)");
+    assert!(!dark(px(4000.0, 1500.0)), "the room is empty at 1500");
+    // The levels as lines, labelled.
+    assert_eq!(r["levels"].as_array().map(Vec::len), Some(s.model.levels().len()), "{r}");
+    assert!(r["legend"].as_str().unwrap().contains("section"), "{r}");
+}
+
+#[test]
 fn scan_walls_leaves_out_a_beam_on_pillars_which_stands_on_nothing_between_them() {
     let mut s = Session::new();
     let pts = points(&porch(), 20.0);

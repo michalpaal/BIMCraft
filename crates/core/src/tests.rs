@@ -2535,6 +2535,8 @@ fn hostile_params_never_panic_or_break_the_model() {
         json!({"view": 100000, "on": true, "fills": 5}),
         json!({"elevation": "high"}),
         json!({"cloud": "x", "path": 5, "index": "maybe"}),
+        json!({"cloud": 100000, "walls": true, "section": {"from": [0, 0], "to": [1e300, 0], "depth": 1e300, "heights": [5, -5]}}),
+        json!({"cloud": 100000, "band": [1e300, -1], "box": [[0, 0], [1e300, 1e300]], "size": 1e300, "colour": "neon", "walls": [{"from": [0, 0]}]}),
         json!({"path": "/nowhere/scan.las", "index": true}),
         json!({"elevation": 1e300}),
         json!({"crs": "EPSG:31983", "eastings": 1e300, "rotation": "x", "scale": -1, "clear": "yes", "map_zone": 5}),

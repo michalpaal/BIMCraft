@@ -563,15 +563,44 @@ proposal and looks at pictures of it:
 - **Questions.** Ask the user where it can't tell, rather than guess.
 - **Never decide.** The AI only sorts and annotates; the user accepts.
 
-Two routes, both through the same commands:
+Both routes go through one command, `scan_look` (`scan_model/look.rs`): a picture of the scan, drawn the same for an agent and a
+person.
 
-1. **An agent over MCP (Claude Code and others): works today.** `render` already returns a PNG to the agent. One addition:
-   `render` gains the scan slice with the proposal's items drawn and labelled.
-2. **The built-in assistant (`crates/assistant`): a policy change.** Today it deliberately gets no pictures (`tools.rs`: "no
-   picture"). Triage needs one new read-only tool, `look`, which returns that picture.
-   - It needs its own consent: pictures of a scanned building go to the provider the user chose.
-   - It needs its own cap, and an update to [crates/assistant/CLAUDE.md](../../crates/assistant/CLAUDE.md).
-   - Without consent, the assistant still triages from the numbers alone.
+- **A plan** (`level`, `band` over it, `box`): the points of the band seen from above, coloured by the share of the band's height
+  each pixel's points stand through. Black is a face seen through most of the band (a wall, a column, a frame); blue only its bottom
+  (furniture, a sill), green only its middle, orange only its top (a beam, a lintel). Blue, green and orange side by side in a broad
+  strip is a sloping surface the band cuts (a roof over an attic, a vault, a ramp), lowest blue: not a wall. With `walls`, the
+  proposals are drawn over it in magenta, labelled `#key` and how sure, fainter when less; `walls: true` runs `scan_walls` and draws
+  what it finds in the band it found it in. The model's own walls are filled tan.
+- **A section** (`section: {from, to, depth}`): the points within `depth` of a vertical plane seen square to it, black where they run
+  through the whole depth (what the plane cuts: a floor, a ceiling, a vault), blue nearer one side; the project's levels are drawn
+  in dark red with their names. It shows the scan's whole height unless `heights` narrows it.
+- **Colour** `intensity` (how strongly the points came back: a reflection is weak, sparse and mirrors a room across glass) or
+  `density`. The grid is labelled in mm; the reply's `legend` says all of this in words, and `note` says when the picture holds no
+  points and where to look instead.
+
+Two routes:
+
+1. **An agent over MCP (Claude Code and others).** `scan_look` returns the PNG as `pngBase64`, or writes it to `path`.
+2. **The built-in assistant**: its `look` tool, behind its own consent and caps, with the PNG sent in each provider's form
+   ([the assistant](assistant.md#a-picture-of-a-scan-look)). Without consent it triages from the numbers alone.
+
+### What the models made of it (December 2026)
+
+The same task on the Zichy attic (one storey under a sloping roof round a courtyard, 52 proposals): find the level, run
+`scan_walls`, look at a plan and a section, and sort the proposals.
+
+- **A local model** (`qwen3-vl:8b` in Ollama on a 24 GB card, the context raised to 64k): drives the tools without a mistake once the
+  tool calls are simple (`walls: true`), at no cost, in two to three minutes; but its judgement only repeats the finder's reasons,
+  and with Ollama's default 8k context it forgets the task. Good for working on the flow, not for the judgement. `qwen3-vl:30b`
+  fits the card only tightly; `qwen2.5vl` takes no tools.
+- **Claude Haiku 5.5**: the same calls in 28 s for half a US cent, and a judgement of its own from the picture: which proposals lie
+  on dense black lines, which among furniture, which are thin double lines with no wall. It took the roof's coloured strips for
+  outer walls the finder missed, which the legend now names as a slope.
+
+The lessons are in the tool: a model copies a long list badly (`walls: true` instead), a small one asks for `look` through `execute`
+(taken as `look`), a result too long loses its biggest member first (so `scan_walls`' walls survive and its list of what it dropped
+goes), an elevation given for a level gets the levels by id back, and a picture of nothing says so.
 
 ## Tests
 

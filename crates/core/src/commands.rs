@@ -451,6 +451,27 @@ pub static ALL: &[Command] = &[
         point_cloud_index,
         Files::Write,
     ),
+    other_files(
+        "scan_look",
+        ui_msg!("Look at Scan"),
+        "{cloud, level, band?: [lo, hi] mm over the level (800, 1600), box?: [[x, y], [x, y]] mm (the scan's), walls?: true (what \
+         scan_walls finds on the level, run for it) or [wall as scan_walls gives it], section?: {from: [x, y], to: [x, y], depth?: mm each side (200), heights?: [lo, hi] elevations \
+         (the scan's)}, size?: px (1200, 200 to 2000), colour?: height|intensity|density, path?} with `section`, the points \
+         within `depth` of the vertical plane through `from` and `to` seen square to it, `from` on the left, the levels drawn \
+         across as red lines: what heights are (floors, ceilings, vaults, sills, lintels), with `length`, `heights` and `levels` \
+         in the reply (a pixel at column i and row j is i·mm_per_px along the cut and heights[1] − j·mm_per_px high; `height` \
+         colours black what the plane cuts, blue what lies beyond). Without it, a plan: the scan cut \
+         through `band` over `level`, seen from above, to look at what the finders saw: the points coloured as `colour` says \
+         (`height`, by default: black where they stand through most of the band, as a wall's face does, blue its bottom only, \
+         as furniture, green its middle, orange its top, as a beam; `intensity`: how strongly they came back, weak dark purple \
+         to strong yellow, where a reflection through glass reads weak and sparse; `density`), the model's walls the band cuts \
+         filled tan, `walls` (proposals) drawn magenta with their keys and how sure each is, and a grid labelled in mm, north \
+         up. A PNG as `pngBase64` (or written to `path`, a .png), with `box`, `band`, `mm_per_px` (a pixel at column i and row \
+         j is x = box[0][0] + i·mm_per_px, y = box[1][1] − j·mm_per_px), `grid` and `legend`, what the colours mean. Changes \
+         nothing",
+        scan_look,
+        Files::Conditional,
+    ),
     edit(
         "scan_levels",
         ui_msg!("Scan Levels"),
@@ -4992,7 +5013,12 @@ fn plan_param(c: &str, m: &Model, p: &Value, key: &str) -> Result<(Guid, Option<
             .ok()
             .and_then(|g| m.elements.id(g))
             .filter(|&id| m.plan_level(id).is_some())
-            .ok_or_else(|| bad(c, format!("`{key}`: {v} is not a level or a plan view")))?,
+            .ok_or_else(|| {
+            // The levels by id, elevation and name: an agent that gave an elevation, or a guess, can pick one.
+            let named: Vec<String> =
+                levels.iter().take(20).map(|(id, l)| format!("{id} ({} at {} mm)", l.name, l.elevation.round())).collect();
+            bad(c, format!("`{key}`: {v} is not a level's or a plan view's id; the levels are {}", named.join(", ")))
+        })?,
         None => return Err(bad(c, "the model has no levels")),
     };
     let level = m.plan_level(id).map(|l| m.guid(l)).unwrap_or_default();
@@ -12211,6 +12237,203 @@ fn scan_levels(s: &mut Session, p: &Value) -> R {
         out["made"] = json!(made);
     }
     Ok(out)
+}
+
+/// A picture of a scan cut through a storey, the model's walls and proposals over it (`scan_model::look`): what a model
+/// looks at to triage proposals, and a person to see what the finders saw.
+fn scan_look(s: &mut Session, p: &Value) -> R {
+    use crate::scan_model::look;
+    let c = "scan_look";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let level = level_param(c, &s.model, p, "level")?;
+    let base = s.model.elevation(level);
+    let pair = |key: &str, lo: f64, hi: f64| -> Result<Option<[f64; 2]>, String> {
+        match p.get(key) {
+            v if absent(v) => Ok(None),
+            Some(v) => match v.as_array().map(Vec::as_slice) {
+                Some([a, b]) => match (a.as_f64(), b.as_f64()) {
+                    (Some(a), Some(b)) if a.is_finite() && b.is_finite() && a >= lo && b <= hi => Ok(Some([a, b])),
+                    _ => Err(bad(c, format!("`{key}` is a pair of numbers from {lo} to {hi}, got {v}"))),
+                },
+                _ => Err(bad(c, format!("`{key}` is a pair of numbers, got {v}"))),
+            },
+            None => Ok(None),
+        }
+    };
+    let given_band = pair("band", 0.0, 20_000.0)?;
+    let mut band = given_band.unwrap_or([800.0, 1600.0]);
+    if band[0] >= band[1] {
+        return Err(bad(c, format!("`band` runs up: [lo, hi] mm over the level, lo < hi, got {band:?}")));
+    }
+    let corner = |v: &Value| -> Option<[f64; 2]> {
+        let a = v.as_array()?;
+        let (x, y) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+        (a.len() == 2 && x.is_finite() && y.is_finite() && x.abs() <= MAX_COORD && y.abs() <= MAX_COORD).then_some([x, y])
+    };
+    let (lo, hi) = match p.get("box") {
+        v if absent(v) => {
+            let (lo, hi) = s.model.cloud_box(id).ok_or_else(|| bad(c, "the scan has no points to look at"))?;
+            ([lo[0], lo[1]], [hi[0], hi[1]])
+        }
+        Some(v) => match v.as_array().map(Vec::as_slice) {
+            Some([a, b]) => match (corner(a), corner(b)) {
+                (Some(a), Some(b)) => ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]),
+                _ => return Err(bad(c, format!("`box` is two corners [[x, y], [x, y]] in mm, got {v}"))),
+            },
+            _ => return Err(bad(c, format!("`box` is two corners [[x, y], [x, y]] in mm, got {v}"))),
+        },
+        None => return Err(bad(c, "`box` is two corners [[x, y], [x, y]] in mm")),
+    };
+    if !(hi[0] - lo[0] >= 100.0 && hi[1] - lo[1] >= 100.0) {
+        return Err(bad(c, "`box` is 100 mm across at least each way"));
+    }
+    let size = within(c, p, "size", 1200.0, f64::from(look::LEAST_SIZE), f64::from(look::MOST_SIZE))?.round() as u32;
+    let colour = match p.get("colour") {
+        v if absent(v) => look::Colour::Height,
+        Some(Value::String(name)) => {
+            look::Colour::named(name).ok_or_else(|| bad(c, format!("`colour` is height, intensity or density, not {name}")))?
+        }
+        Some(v) => return Err(bad(c, format!("`colour` is height, intensity or density, got {v}"))),
+        None => look::Colour::Height,
+    };
+    let section = match p.get("section") {
+        v if absent(v) => None,
+        Some(Value::Object(o)) => {
+            if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "from" | "to" | "depth" | "heights")) {
+                return Err(bad(c, format!("`section` has `from`, `to`, `depth` and `heights`, not `{k}`")));
+            }
+            let (Some(from), Some(to)) = (corner(&o["from"]), corner(&o["to"])) else {
+                return Err(bad(c, "`section` needs `from` and `to`, [x, y] in mm: the cut's line, seen from its left"));
+            };
+            if (to[0] - from[0]).hypot(to[1] - from[1]) < 100.0 {
+                return Err(bad(c, "`section`'s `from` and `to` are 100 mm apart at least"));
+            }
+            let depth = match o.get("depth") {
+                None | Some(Value::Null) => 200.0,
+                Some(v) => v
+                    .as_f64()
+                    .filter(|d| d.is_finite() && (10.0..=5000.0).contains(d))
+                    .ok_or_else(|| bad(c, format!("`section`'s `depth` is mm each side of the cut, 10 to 5000, got {v}")))?,
+            };
+            let heights = match o.get("heights") {
+                None | Some(Value::Null) => {
+                    let (lo, hi) = s.model.cloud_box(id).ok_or_else(|| bad(c, "the scan has no points to look at"))?;
+                    (lo[2], hi[2])
+                }
+                Some(v) => match v.as_array().map(Vec::as_slice) {
+                    Some([a, b]) => match (a.as_f64(), b.as_f64()) {
+                        (Some(a), Some(b)) if a.is_finite() && b.is_finite() && a.abs() <= MAX_COORD && b.abs() <= MAX_COORD && a < b => {
+                            (a, b)
+                        }
+                        _ => return Err(bad(c, format!("`section`'s `heights` is [lo, hi], elevations in mm, lo < hi, got {v}"))),
+                    },
+                    _ => return Err(bad(c, format!("`section`'s `heights` is [lo, hi], elevations in mm, got {v}"))),
+                },
+            };
+            let levels = s.model.levels().into_iter().map(|(_, l)| (l.name.clone(), l.elevation)).collect();
+            Some(look::View::Section { from, to, depth, heights, levels })
+        }
+        Some(v) => return Err(bad(c, format!("`section` is {{from, to, depth?, heights?}}, got {v}"))),
+        None => None,
+    };
+    let marks_of = |list: &[Value]| -> Result<Vec<look::Mark>, String> {
+        if list.len() > MAX_POINTS {
+            return Err(bad(c, format!("`walls` holds {} walls, more than {MAX_POINTS}", list.len())));
+        }
+        list.iter()
+            .map(|w| {
+                let (Some(from), Some(to)) = (corner(&w["from"]), corner(&w["to"])) else {
+                    return Err(bad(c, format!("each of `walls` has `from` and `to`, [x, y] in mm, as scan_walls gives them: {w}")));
+                };
+                let thickness = w["thickness"].as_f64().filter(|t| t.is_finite() && (0.0..=5000.0).contains(t)).unwrap_or(0.0);
+                let confidence = w["confidence"].as_f64().filter(|v| v.is_finite());
+                Ok(look::Mark { from, to, thickness, key: w["key"].as_u64(), confidence })
+            })
+            .collect()
+    };
+    let marks = match p.get("walls") {
+        v if absent(v) => Vec::new(),
+        Some(Value::Bool(false)) => Vec::new(),
+        // What scan_walls finds on the level, drawn with its keys: the walls need not be passed back and forth.
+        Some(Value::Bool(true)) if section.is_none() => {
+            let mut ask = json!({"cloud": id, "level": s.model.elements.id(level)});
+            if let Some(b) = given_band {
+                ask["band"] = json!(b);
+            }
+            let found = scan_walls(s, &ask).map_err(|e| bad(c, format!("`walls: true` runs scan_walls, which failed: {e}")))?;
+            // The picture cuts the band the walls were found in, so what is drawn over it is what it shows.
+            if let (Some(lo), Some(hi)) = (found["band"][0].as_f64(), found["band"][1].as_f64()) {
+                band = [lo, hi];
+            }
+            marks_of(found["walls"].as_array().map_or(&[][..], Vec::as_slice))?
+        }
+        Some(Value::Bool(true)) => return Err(bad(c, "`walls: true` draws scan_walls' proposals on a plan, not on a section")),
+        Some(Value::Array(list)) => marks_of(list)?,
+        Some(v) => {
+            return Err(bad(c, format!("`walls` is true (what scan_walls finds) or a list of walls as scan_walls gives them, got {v}")));
+        }
+        None => Vec::new(),
+    };
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let (view, built) = match section {
+        Some(view) => (view, Vec::new()),
+        None => {
+            // The model's walls the band cuts, near the box.
+            let (z0, z1) = (base + band[0], base + band[1]);
+            let near = s.model.lookup().walls_near_at(&[([lo[0], lo[1], hi[0], hi[1]], z0, z1)], 0.0);
+            let built: Vec<look::Mark> = near
+                .into_iter()
+                .filter_map(|wid| match s.model.elements.get(wid) {
+                    Some(Element::Wall(w)) if w.arc == 0.0 && s.model.base_z(w) < z1 && s.model.top_z(w) > z0 => {
+                        let d = w.end - w.start;
+                        let left = P2(-d.1, d.0) * (walls::centre(&s.model, w) / d.length().max(1e-9));
+                        let (a, b) = (w.start + left, w.end + left);
+                        Some(look::Mark { from: [a.0, a.1], to: [b.0, b.1], thickness: s.model.thickness(w), key: None, confidence: None })
+                    }
+                    _ => None,
+                })
+                .collect();
+            (look::View::Plan { lo, hi, band: (z0, z1) }, built)
+        }
+    };
+    let picture = look::picture(&s.model, &pc, &view, colour, size, &built, &marks, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let r = |v: f64| v.round() + 0.0;
+    let mut info = json!({
+        "cloud": id,
+        "width": picture.width,
+        "height": picture.height,
+        "mm_per_px": (picture.mm_per_px * 100.0).round() / 100.0,
+        "grid": picture.grid,
+        "points": picture.points,
+        "legend": look::legend(&view, colour),
+    });
+    if picture.points == 0 {
+        info["note"] = json!(match &view {
+            look::View::Plan { .. } => "no points in this band and box: try another band, or the box the scan fills",
+            look::View::Section { .. } =>
+                "the cut runs through no points (a courtyard, outside, or above the scan): draw it across rooms, inside the box a plan reports",
+        });
+    }
+    match &view {
+        look::View::Plan { band, .. } => {
+            info["box"] = json!([[r(picture.u.0), r(picture.v.0)], [r(picture.u.1), r(picture.v.1)]]);
+            info["band"] = json!([r(band.0), r(band.1)]);
+            info["built"] = json!(built.len());
+            info["proposed"] = json!(marks.len());
+        }
+        look::View::Section { from, to, depth, levels, .. } => {
+            info["section"] = json!({"from": [r(from[0]), r(from[1])], "to": [r(to[0]), r(to[1])], "depth": r(*depth)});
+            info["length"] = json!(r(picture.u.1));
+            info["heights"] = json!([r(picture.v.0), r(picture.v.1)]);
+            info["levels"] = json!(levels.iter().map(|(n, z)| json!({"name": n, "elevation": r(*z)})).collect::<Vec<Value>>());
+        }
+    }
+    png_reply(c, p, picture.png, info)
 }
 
 /// The walls a scan shows on a storey (`scan_model::walls`), proposed, or with `apply` built, each of a type as thick.
