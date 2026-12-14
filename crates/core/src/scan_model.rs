@@ -458,6 +458,13 @@ pub const WALL_SPACING: f64 = 20.0;
 /// and windows and over the furniture, mm over its level and under its ceiling.
 const OVER_DOORS: f64 = 2150.0;
 const UNDER_CEILING: f64 = 100.0;
+/// A wall's face is uneven when its points stray more than this from its plane, mm, and more than this many times the
+/// storey's walls' in the middle.
+const UNEVEN: f64 = 6.0;
+const ROUGHER: f64 = 1.5;
+/// Where a storey's walls are looked for when its ceiling isn't found, mm over its level: over the furniture, under the
+/// vaults.
+const NO_CEILING_BAND: (f64, f64) = (1200.0, 2000.0);
 /// A storey's height where its ceiling isn't found, mm.
 const HEIGHT: f64 = 2700.0;
 /// Low on a wall, mm over its level: where a window's sill bridges the gap its window leaves higher up.
@@ -1617,10 +1624,14 @@ pub fn walls(
         }
     };
     let top = ceiling.unwrap_or(base + HEIGHT);
-    let band = band.unwrap_or_else(|| {
-        let hi = top - base - UNDER_CEILING;
-        let lo = if hi - OVER_DOORS >= 150.0 { OVER_DOORS } else { (hi - 300.0).max(0.0) };
-        (lo, hi)
+    // With no ceiling seen (vaults, a sloping roof), low over the furniture: a guessed ceiling's band may lie in a vault.
+    let band = band.unwrap_or_else(|| match ceiling {
+        Some(_) => {
+            let hi = top - base - UNDER_CEILING;
+            let lo = if hi - OVER_DOORS >= 150.0 { OVER_DOORS } else { (hi - 300.0).max(0.0) };
+            (lo, hi)
+        }
+        None => NO_CEILING_BAND,
     });
     if let Some(p) = progress {
         p.stage("Finding wall faces", 0);
@@ -1758,6 +1769,9 @@ pub fn walls(
     run_through(&making, &mut keep);
     before_wall(&making, &mut keep);
     let (mut out, mut dropped): (Vec<WallFound>, Vec<WallFound>) = (Vec::new(), Vec::new());
+    // Uneven is rougher than the storey's walls are: an old house's are all plastered by hand.
+    let mut roughness: Vec<f64> = making.iter().map(|w| w.faces.iter().map(|f| f.rms).fold(0.0, f64::max)).collect();
+    let uneven = median(&mut roughness).map_or(UNEVEN, |m| UNEVEN.max(m * ROUGHER));
     for ((w, met), why) in making.iter().zip(sure_thickness).zip(keep) {
         let length = w.to - w.from;
         let (n, d) = axes(w.angle);
@@ -1779,7 +1793,7 @@ pub fn walls(
             confidence *= 0.7;
             reasons.push("short");
         }
-        if rms > 6.0 {
+        if rms > uneven {
             confidence *= 0.8;
             reasons.push("its face is uneven");
         }

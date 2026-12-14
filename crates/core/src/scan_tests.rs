@@ -464,6 +464,62 @@ fn porch() -> Vec<Face> {
 }
 
 #[test]
+fn scan_walls_calls_uneven_a_wall_rougher_than_the_storey_s_others_not_every_wall_of_an_old_house() {
+    // Each wall's face waving 12 mm off its plane (`all`), as an old house's plastered by hand; or the east wall's inner
+    // face alone.
+    let proposed = |test: &str, all: bool| -> Value {
+        let mut pts = points(&flat(), 25.0);
+        for q in &mut pts {
+            let east = (q[0] - 10_000.0).abs() < 5.0 && (0.0..=8000.0).contains(&q[1]);
+            if east || all {
+                q[0] += 12.0 * (q[1] / 250.0).sin();
+                q[1] += 12.0 * (q[0] / 250.0).sin();
+            }
+        }
+        let mut s = Session::new();
+        let path = xyz(test, "old.xyz", &pts);
+        let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+        let level = s.model.levels()[0].0;
+        run(&mut s, "scan_walls", json!({"cloud": id, "level": level}))
+    };
+    let uneven = |r: &Value| -> Vec<Value> {
+        r["walls"].as_array().unwrap().iter().filter(|w| w["reasons"].to_string().contains("uneven")).cloned().collect()
+    };
+    let r = proposed("uneven-east", false);
+    let east = uneven(&r);
+    assert!(!east.is_empty(), "the east wall is rougher than the rest: {r}");
+    for w in &east {
+        let x = (w["from"][0].as_f64().unwrap() + w["to"][0].as_f64().unwrap()) / 2.0;
+        assert!((x - 10_150.0).abs() < 300.0, "only the east wall is uneven: {w}");
+    }
+    let r = proposed("uneven-all", true);
+    assert_eq!(uneven(&r), Vec::<Value>::new(), "none rougher than the others: {r}");
+}
+
+#[test]
+fn scan_walls_reads_a_storey_whose_ceiling_the_scan_doesn_t_show_low_over_the_furniture_not_near_a_guessed_ceiling() {
+    // The flat with no level ceiling scanned (vaults, a sloping roof): its walls read from 1.2 to 2 m over its floor.
+    // Its ground floor alone, its walls standing to 2.7 m, nothing over them.
+    let faces: Vec<Face> = flat()
+        .into_iter()
+        .filter(|f| f.o[2] < 2700.0 && !(f.u[2] == 0.0 && f.v[2] == 0.0 && f.o[2] > 0.0))
+        .map(|mut f| {
+            if f.v[2] > 2700.0 {
+                f.v[2] = 2700.0;
+            }
+            f
+        })
+        .collect();
+    let mut s = Session::new();
+    let path = xyz("no-ceiling", "vaulted.xyz", &points(&faces, 25.0));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let level = s.model.levels()[0].0;
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": level}));
+    assert_eq!((r["ceiling"].clone(), r["band"].clone()), (json!(false), json!([1200.0, 2000.0])), "{}", r["band"]);
+    assert!(r["walls"].as_array().unwrap().len() >= 4, "{r}");
+}
+
+#[test]
 fn scan_walls_leaves_out_a_beam_on_pillars_which_stands_on_nothing_between_them() {
     let mut s = Session::new();
     let pts = points(&porch(), 20.0);
