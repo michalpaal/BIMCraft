@@ -41,6 +41,10 @@ const SIDE: (f64, f64) = (50.0, 250.0);
 const CELL: f64 = 500.0;
 /// A storey's ceiling stands this high over its floor, mm.
 const STOREY: (f64, f64) = (1800.0, 8000.0);
+/// A floor with no level ceiling is a storey's where this much of it has points over it from this high, mm: an attic's
+/// sloping roof, down to its knee walls.
+const COVERED: f64 = 0.6;
+const COVERED_FROM: f64 = 700.0;
 /// Two surfaces are over each other when this much of one's squares of plan lies under the other.
 const OVERLAP: f64 = 0.3;
 /// A level this near a floor is that floor's, mm.
@@ -89,7 +93,7 @@ pub struct Storey {
     pub slab: Option<f64>,
     pub area: f64,
     pub confidence: f64,
-    pub reasons: Vec<&'static str>,
+    pub reasons: Vec<String>,
     /// The squares of plan its floor fills ([`CELL`] wide, the scan's own coordinates).
     pub cells: Vec<(i64, i64)>,
     /// The squares its ceiling fills, as `cells`: the storey's inside where its floor lies lower or wasn't scanned.
@@ -183,9 +187,11 @@ pub fn levels(model: &Model, pc: &PointCloud, spacing: f64, min_area: f64, progr
         .collect();
     let mut found = surfaces(&points, &level, spacing, min_area);
     by_gaps(&mut found);
-    roles(&mut found);
-    let storeys =
-        storeys(&found).into_iter().map(|s| Storey { elevation: s.elevation + lift, ceiling: s.ceiling.map(|z| z + lift), ..s }).collect();
+    roles(&mut found, &points);
+    let storeys = wings(storeys(&found))
+        .into_iter()
+        .map(|s| Storey { elevation: s.elevation + lift, ceiling: s.ceiling.map(|z| z + lift), ..s })
+        .collect();
     let surfaces = found.into_iter().map(|f| Surface { z: f.surface.z + lift, ..f.surface }).collect();
     Ok(Levels { storeys, surfaces, points: points.len() })
 }
@@ -308,9 +314,11 @@ fn ceiling_over(found: &[Found], f: &Found) -> Option<usize> {
     best.map(|(_, j)| j)
 }
 
-/// A floor with no ceiling over it is a roof where a ceiling lies under it, and the ground where none does; one inside a
-/// larger floor's storey (over that floor and under its ceiling) is a landing or a stage, no storey of its own.
-fn roles(found: &mut [Found]) {
+/// A floor with no level ceiling over it is a storey still where the scan shows something over most of it (an attic under
+/// its sloping roof: [`COVERED`] of its squares with points from [`COVERED_FROM`] to a storey's height over it); else a roof
+/// where a ceiling lies under it, and the ground where none does. One inside a larger floor's storey (over that floor and
+/// under its ceiling) is a landing or a stage, no storey of its own.
+fn roles(found: &mut [Found], points: &[[f32; 3]]) {
     // A ceiling a slab's thickness over another is that slab's top: a floor, or a roof.
     for i in 0..found.len() {
         let c = &found[i];
@@ -328,7 +336,7 @@ fn roles(found: &mut [Found]) {
             continue;
         }
         let f = &found[i];
-        let kind = if ceiling_over(found, f).is_none() {
+        let kind = if ceiling_over(found, f).is_none() && !covered(points, f) {
             let roofed =
                 found.iter().any(|c| c.surface.kind == Kind::Ceiling && c.surface.z < f.surface.z && covers(&c.cells, &f.cells) >= OVERLAP);
             if roofed { Kind::Roof } else { Kind::Ground }
@@ -344,6 +352,26 @@ fn roles(found: &mut [Found]) {
         };
         found[i].surface.kind = kind;
     }
+}
+
+/// Whether the scan shows something over most of the floor `f` (a roof, from inside): [`COVERED`] of its squares at least
+/// with a point from [`COVERED_FROM`] to the highest a storey stands over it.
+fn covered(points: &[[f32; 3]], f: &Found) -> bool {
+    if f.cells.is_empty() {
+        return false;
+    }
+    let (lo, hi) = (f.surface.z + COVERED_FROM, f.surface.z + STOREY.1);
+    let mut over: Cells = HashSet::new();
+    for p in points {
+        let z = f64::from(p[2]);
+        if z >= lo && z <= hi {
+            let c = cell(p);
+            if f.cells.contains(&c) {
+                over.insert(c);
+            }
+        }
+    }
+    over.len() as f64 >= COVERED * f.cells.len() as f64
 }
 
 /// The storeys of `found`: each floor, with the ceiling over it and the slab from that ceiling to the next floor over it.
@@ -366,7 +394,7 @@ fn storeys(found: &[Found]) -> Vec<Storey> {
             let (mut confidence, mut reasons) = (1.0, Vec::new());
             if f.surface.area < largest / 4.0 {
                 confidence *= 0.6;
-                reasons.push("small beside the largest floor");
+                reasons.push("small beside the largest floor".to_string());
             }
             let mut cells: Vec<(i64, i64)> = f.cells.iter().copied().collect();
             cells.sort_unstable();
@@ -384,6 +412,39 @@ fn storeys(found: &[Found]) -> Vec<Storey> {
             }
         })
         .collect()
+}
+
+/// Storeys side by side in plan (none over a third of the other) whose floors lie less than a storey's height apart are
+/// one storey's wings, their floors a step apart: one storey, at the larger's floor, saying where the others lie. The
+/// floors are then found room by room at their own heights.
+fn wings(mut found: Vec<Storey>) -> Vec<Storey> {
+    found.sort_by(|a, b| b.area.total_cmp(&a.area));
+    let mut kept: Vec<Storey> = Vec::new();
+    for st in found {
+        let cells: Cells = st.cells.iter().copied().collect();
+        let wing = kept.iter_mut().find(|k| {
+            let other: Cells = k.cells.iter().copied().collect();
+            (k.elevation - st.elevation).abs() < STOREY.0 && !over(&other, &cells)
+        });
+        match wing {
+            Some(k) => {
+                let step = st.elevation - k.elevation;
+                k.reasons.push(format!(
+                    "a wing of it, {:.0} m², has its floor {:.0} mm {}",
+                    st.area,
+                    step.abs(),
+                    if step > 0.0 { "higher" } else { "lower" }
+                ));
+                k.area += st.area;
+                k.cells.extend(st.cells);
+                k.cells.sort_unstable();
+                k.cells.dedup();
+            }
+            None => kept.push(st),
+        }
+    }
+    kept.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
+    kept
 }
 
 /// The level of `model` at a storey's floor, if one stands there.

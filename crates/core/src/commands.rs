@@ -12694,6 +12694,10 @@ fn scan_wall_type(s: &mut Session, thickness: f64) -> Result<String, String> {
     }
 }
 
+/// A level within this of a storey the scan shows, and not at it (within the second), is that storey's, mm.
+const BESIDE_STOREY: f64 = 600.0;
+const BESIDE_STOREY_SAME: f64 = 50.0;
+
 /// A roof type `thickness` thick (rounded to 5 mm): the project's within 3 mm, else a new `Scan roof <thickness>`.
 fn scan_roof_type(s: &mut Session, thickness: f64) -> Result<String, String> {
     let thickness = (thickness / 5.0).round() * 5.0;
@@ -12883,8 +12887,10 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
     let mut out = json!({"left": {}, "errors": []});
     let mut errors: Vec<String> = Vec::new();
     // The storeys.
+    let mut storeys: Vec<f64> = Vec::new();
     match scan_levels(s, &json!({"cloud": cloud})) {
         Ok(r) => {
+            storeys = r["storeys"].as_array().into_iter().flatten().filter_map(|v| v["elevation"].as_f64()).collect();
             let (kept, left) = split(&r["storeys"]);
             let new: Vec<f64> = kept.iter().filter(|v| absent(v.get("level"))).filter_map(|v| v["elevation"].as_f64()).collect();
             let made = if new.is_empty() { 0 } else { count(&scan_accept(s, &json!({"levels": new, "existing": existing}))?) };
@@ -12893,8 +12899,18 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
         }
         Err(e) => errors.push(e),
     }
-    // Each level's walls and columns, lowest first, as tall as its storey.
-    let mut levels: Vec<(Id, f64)> = s.model.levels().into_iter().map(|(id, l)| (id, l.elevation)).collect();
+    // Each level's walls and columns, lowest first, as tall as its storey; but a level a little off a storey the scan shows
+    // (a template's, its storey's level made beside it) is that storey's, and its walls are found on the storey's own.
+    let mut levels: Vec<(Id, f64)> = s
+        .model
+        .levels()
+        .into_iter()
+        .map(|(id, l)| (id, l.elevation))
+        .filter(|(_, z)| {
+            let near = |d: f64| storeys.iter().any(|st| (st - z).abs() <= d);
+            near(BESIDE_STOREY_SAME) || !near(BESIDE_STOREY)
+        })
+        .collect();
     levels.sort_by(|a, b| a.1.total_cmp(&b.1));
     let (mut walls, mut left_walls, mut left_columns) = (Vec::new(), Vec::new(), Vec::new());
     let mut off: Vec<u64> = Vec::new();

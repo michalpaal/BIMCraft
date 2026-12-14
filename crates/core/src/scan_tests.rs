@@ -259,6 +259,54 @@ fn scan_levels_finds_each_storey_by_its_floor_and_ceiling_and_leaves_the_furnitu
     }
 }
 
+#[test]
+fn scan_levels_finds_an_attic_under_a_sloping_roof_a_storey_with_no_ceiling_and_the_ground_open_to_the_sky_none() {
+    // An attic 10 by 8 m, its floor at 0, knee walls 1 m high along its long sides, the roof's lining rising from them to a
+    // ridge at 4000 along y 4000; the ground round it at -150, open to the sky.
+    let k = 3000.0 / 4000.0;
+    let mut f = vec![level(-4000.0, -4000.0, 14_000.0, -500.0, -150.0), level(-4000.0, 8500.0, 14_000.0, 12_000.0, -150.0)];
+    f.push(level(0.0, 0.0, 10_000.0, 8000.0, 0.0));
+    f.push(wall(0.0, 0.0, 10_000.0, 0.0, 0.0, 1000.0));
+    f.push(wall(0.0, 8000.0, 10_000.0, 8000.0, 0.0, 1000.0));
+    f.push(face([0.0, 0.0, 1000.0], [10_000.0, 0.0, 0.0], [0.0, 4000.0, 4000.0 * k]));
+    f.push(face([0.0, 8000.0, 1000.0], [10_000.0, 0.0, 0.0], [0.0, -4000.0, 4000.0 * k]));
+    let mut s = Session::new();
+    let pts = points(&f, 50.0);
+    let path = xyz("attic", "attic.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let r = run(&mut s, "scan_levels", json!({"cloud": id}));
+    let found = storeys(&r);
+    assert_eq!(found.len(), 1, "{r}");
+    assert!(found[0].0.abs() <= 10.0 && found[0].1.is_nan() && found[0].2 >= 0.8, "the attic's floor, no ceiling over it: {r}");
+    let ground = r["surfaces"].as_array().unwrap().iter().find(|f| (f["z"].as_f64().unwrap() + 150.0).abs() <= 10.0);
+    assert!(ground.is_some_and(|g| g["kind"] != "floor"), "the ground round it, open to the sky, no floor: {r}");
+}
+
+#[test]
+fn scan_levels_takes_two_wings_side_by_side_with_floors_a_step_apart_for_one_storey_at_the_larger_s_floor() {
+    // Under one sloping roof, a west wing 10 by 8 m with its floor at 0 and an east wing 6 by 8 m beside it at 300.
+    let k = 3000.0 / 4000.0;
+    let mut f = vec![level(0.0, 0.0, 10_000.0, 8000.0, 0.0), level(10_000.0, 0.0, 16_000.0, 8000.0, 300.0)];
+    // Knee walls along the long sides, and the gable ends.
+    for (x0, x1, z0) in [(0.0, 10_000.0, 0.0), (10_000.0, 16_000.0, 300.0)] {
+        f.push(wall(x0, 0.0, x1, 0.0, z0, 1000.0));
+        f.push(wall(x0, 8000.0, x1, 8000.0, z0, 1000.0));
+    }
+    f.push(wall(0.0, 0.0, 0.0, 8000.0, 0.0, 2000.0));
+    f.push(wall(16_000.0, 0.0, 16_000.0, 8000.0, 300.0, 2000.0));
+    f.push(face([0.0, 0.0, 1000.0], [16_000.0, 0.0, 0.0], [0.0, 4000.0, 4000.0 * k]));
+    f.push(face([0.0, 8000.0, 1000.0], [16_000.0, 0.0, 0.0], [0.0, -4000.0, 4000.0 * k]));
+    let mut s = Session::new();
+    let pts = points(&f, 50.0);
+    let path = xyz("wings", "wings.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let r = run(&mut s, "scan_levels", json!({"cloud": id}));
+    let found = storeys(&r);
+    assert_eq!(found.len(), 1, "{r}");
+    assert!(found[0].0.abs() <= 10.0, "at the west wing's floor, the larger: {r}");
+    assert!(r["storeys"][0]["reasons"].to_string().contains("300"), "it says a part of it lies 300 higher: {r}");
+}
+
 /// A wall `scan_walls` proposes: its axis's ends, its thickness and how sure it is.
 #[derive(Debug)]
 struct Proposed {
@@ -1006,6 +1054,23 @@ fn scan_building_models_the_flat_in_one_step_its_storeys_walls_roof_floors_windo
 }
 
 #[test]
+fn scan_building_finds_no_walls_on_a_level_a_little_off_a_storey_the_scan_shows_but_on_the_storey_s_own() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "beside", 25.0, false);
+    // A template's level 200 over the ground floor's.
+    let beside = run(&mut s, "level", json!({"elevation": 200.0, "name": "Beside"}))["id"].as_u64().unwrap();
+    let r = run(&mut s, "scan_building", json!({"cloud": id, "sure": 0.0, "terrain": false}));
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let on = |level: u64| {
+        let g = s.model.elements.guid(level);
+        s.model.elements.values().filter(|e| matches!(e, crate::model::Element::Wall(w) if Some(w.level) == g)).count()
+    };
+    assert_eq!(on(beside), 0, "{r}");
+    let ground = s.model.levels().into_iter().find(|(_, l)| l.elevation.abs() <= 10.0).map(|(id, _)| id).unwrap();
+    assert!(on(ground) >= 4, "the ground floor's walls on its own level: {r}");
+}
+
+#[test]
 fn scan_floors_proposes_the_floor_the_walls_close_in_where_the_scan_shows_one_and_none_where_a_floor_stands() {
     // A room 8 by 5 m inside 300 mm walls, its floor at 0 seen; the street outside seen too, at the same height.
     let f = vec![level(0.0, 0.0, 8000.0, 5000.0, 0.0), level(-6000.0, -6000.0, 14_000.0, -500.0, 0.0)];
@@ -1049,7 +1114,7 @@ fn scan_floors_builds_a_floor_rising_as_the_scan_shows_as_a_sloped_floor_its_arr
         q[2] = 0.03 * q[1];
     }
     let mut s = Session::new();
-    let path = xyz("floors", "ramp.xyz", &pts);
+    let path = xyz("floors-ramp", "ramp.xyz", &pts);
     let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
     let walls = json!([
         {"from": [-150, -150], "to": [8150, -150], "thickness": 300},

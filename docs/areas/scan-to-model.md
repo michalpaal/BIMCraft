@@ -44,9 +44,16 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **Floor or ceiling.** In the squares a surface fills, a floor has things just over it (walls, furniture) and the
     solid slab under it; a ceiling the other way round.
   - **What stays unclear,** the neighbours decide: a slab's two faces lie close, a room's a storey apart.
-  - **Storeys.** Each floor gets the ceiling 1.8–8 m over it that covers most of it. A floor with no ceiling over it is a
-    roof where a ceiling lies under it, and the ground where none does. A smaller floor inside another's storey (a
-    landing, a stage) is no storey of its own.
+  - **Storeys.** Each floor gets the ceiling 1.8–8 m over it that covers most of it. A floor with no level ceiling over it
+    is still a storey's where the scan shows something over 60% of its squares from 0.7 m to 8 m over it (`COVERED`): an
+    attic under its sloping roof, its ceiling none. Else it is a roof where a ceiling lies under it, and the ground,
+    open to the sky, where none does. A smaller floor inside another's storey (a landing, a stage) is no storey of its own.
+  - **Wings.** Storeys side by side in plan (neither over a third of the other) whose floors lie less than 1.8 m apart
+    are one storey's wings, their floors a step apart: one storey at the larger's floor, its reasons saying how much
+    higher or lower each other wing is and how large; the floors step finds each room's floor at its own height.
+  - **On an attic scan** (a fourth storey under a large pitched roof round a courtyard, 4.1 million points), it found
+    nothing before these two rules: its floors had no level ceiling, so they were the ground. Now it finds the attic at
+    181 mm, its wing of 151 m² 309 mm higher, and the loft over its rooms at 3000 mm.
   - **On the test scan** (1.4 billion points, two storeys, a single-storey annex, sloping ground), it reads 2.6 million
     points at 50 mm and finds both storeys in about 4 s.
 - **`scan_walls {cloud, level, band?, min_length?, directions?, apply?}`.**
