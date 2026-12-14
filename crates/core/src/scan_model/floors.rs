@@ -1,7 +1,7 @@
 //! Floors found in a scan ([scan to model](../../../../docs/areas/scan-to-model.md#floors)): what each level's walls close
 //! in, where the scan shows a floor at the level's height, outlined along the walls' outer faces.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::roofs::{Cell, ROOF_CELL as CELL, SNAP, close, outer_loop, simple, simplify, snapped, turn90};
 use crate::ids::Id;
@@ -12,8 +12,10 @@ use crate::progress::Progress;
 pub const BAND: f64 = 60.0;
 /// How far from its level a floor's height is looked for, mm: a level a little off the floor the scan shows.
 pub const NEAR_LEVEL: f64 = 300.0;
-/// The histogram's bins the floor's height is found by, mm.
-const BIN: f64 = 10.0;
+/// Rooms side by side whose floors lie within this of each other are one floor (a finish's difference), mm.
+const SAME: f64 = 30.0;
+/// The fewest points a room's floor height is read from.
+const SHOWN_LEAST: usize = 20;
 /// Gaps in the walls this many cells wide or less are closed (a door, a wall not found), and so the walls close a room in.
 pub(crate) const SHUT: i64 = 6;
 /// The least share of what the walls close in the scan shows a floor over, and the share it is sure from.
@@ -40,6 +42,8 @@ pub struct WallPrint {
 pub struct FloorFound {
     pub key: u32,
     pub boundary: Vec<[f64; 2]>,
+    /// Its top's height, as the scan shows it over its rooms.
+    pub height: f64,
     /// Its area, m², and the share of what its walls close in the scan shows a floor over.
     pub area: f64,
     pub seen: f64,
@@ -47,8 +51,8 @@ pub struct FloorFound {
     pub reasons: Vec<String>,
 }
 
-/// The floor of the scan `pc` places on a level at `elevation`, read `spacing` mm apart, within the box round `walls`: its
-/// height (the most points' within [`NEAR_LEVEL`] of the level, none where none lie there) and its points' places in plan.
+/// The points of the scan `pc` places within [`NEAR_LEVEL`] of a level at `elevation`, read `spacing` mm apart, within the
+/// box round `walls`: what its floors are found by.
 pub fn floor_points(
     model: &Model,
     pc: &PointCloud,
@@ -56,7 +60,7 @@ pub fn floor_points(
     elevation: f64,
     spacing: f64,
     progress: Option<&Progress>,
-) -> Result<(Option<f64>, Vec<[f64; 2]>), String> {
+) -> Result<Vec<[f64; 3]>, String> {
     let cloud = model.clouds.get(&pc.cloud).ok_or_else(|| format!("the project holds no scan {}", pc.cloud))?;
     let (mut lo, mut hi) = (
         [f64::INFINITY, f64::INFINITY, elevation - NEAR_LEVEL - BAND],
@@ -71,42 +75,22 @@ pub fn floor_points(
         }
     }
     if !(lo[0] < hi[0] && lo[1] < hi[1]) {
-        return Ok((None, Vec::new()));
+        return Ok(Vec::new());
     }
     let (from, to) = super::local_box(model, pc, lo, hi);
     let read = cloud.points_in(from, to, spacing, super::READ_MOST, progress)?;
     let place = model.cloud_place(pc);
-    let near: Vec<[f64; 3]> =
-        read.into_iter().map(place).filter(|q| q.iter().all(|v| v.is_finite()) && (q[2] - elevation).abs() <= NEAR_LEVEL).collect();
-    let Some(height) = floor_height(&near, elevation) else { return Ok((None, Vec::new())) };
-    Ok((Some(height), near.iter().filter(|q| (q[2] - height).abs() <= BAND).map(|q| [q[0], q[1]]).collect()))
-}
-
-/// The height most of `points` lie at, near `elevation`: the fullest of [`BIN`] mm bins, the nearest the level among
-/// equals, refined to its points' mean.
-fn floor_height(points: &[[f64; 3]], elevation: f64) -> Option<f64> {
-    let bins = (2.0 * NEAR_LEVEL / BIN).ceil() as usize + 1;
-    let mut count = vec![0usize; bins];
-    for q in points {
-        let b = ((q[2] - elevation + NEAR_LEVEL) / BIN).floor();
-        if b >= 0.0 && (b as usize) < bins {
-            count[b as usize] += 1;
-        }
-    }
-    let middle = |b: usize| elevation - NEAR_LEVEL + (b as f64 + 0.5) * BIN;
-    let best = (0..bins)
-        .filter(|b| count[*b] > 0)
-        .max_by(|a, b| count[*a].cmp(&count[*b]).then_with(|| (middle(*b) - elevation).abs().total_cmp(&(middle(*a) - elevation).abs())))?;
-    let near: Vec<f64> = points.iter().map(|q| q[2]).filter(|z| (z - middle(best)).abs() <= BIN * 1.5).collect();
-    (!near.is_empty()).then(|| near.iter().sum::<f64>() / near.len() as f64)
+    Ok(read.into_iter().map(place).filter(|q| q.iter().all(|v| v.is_finite()) && (q[2] - elevation).abs() <= NEAR_LEVEL).collect())
 }
 
 pub(crate) fn cell_of(p: [f64; 2]) -> Cell {
     ((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64)
 }
 
-/// The floors `walls` close in where `floor` (points in plan) shows one, numbered from 1.
-pub fn find(walls: &[WallPrint], floor: &[[f64; 2]]) -> Vec<FloorFound> {
+/// The floors `walls` close in where `points` (within [`NEAR_LEVEL`] of the level at `elevation`) show one, numbered from 1:
+/// each room's floor at the height the scan shows it, rooms side by side within [`SAME`] of each other one floor, and
+/// floors at heights apart meeting on the middle of the wall between them.
+pub fn find(walls: &[WallPrint], points: &[[f64; 3]], elevation: f64) -> Vec<FloorFound> {
     let mut wall = wall_cells(walls);
     if wall.is_empty() {
         return Vec::new();
@@ -134,7 +118,11 @@ pub fn find(walls: &[WallPrint], floor: &[[f64; 2]]) -> Vec<FloorFound> {
             stack.push(q);
         }
     }
-    let shown: HashSet<Cell> = floor.iter().map(|p| cell_of(*p)).collect();
+    // The heights the points show over each cell.
+    let mut over: HashMap<Cell, Vec<f64>> = HashMap::new();
+    for q in points.iter().filter(|q| (q[2] - elevation).abs() <= NEAR_LEVEL) {
+        over.entry(cell_of([q[0], q[1]])).or_default().push(q[2]);
+    }
     // The walls' directions, longest first: what the outlines are laid along.
     let mut by_length: Vec<(f64, f64)> = walls
         .iter()
@@ -173,37 +161,195 @@ pub fn find(walls: &[WallPrint], floor: &[[f64; 2]]) -> Vec<FloorFound> {
                 stack.push(q);
             }
         }
-        let inside: Vec<&Cell> = piece.iter().filter(|c| !wall.contains(c)).collect();
-        if (inside.len() as f64) * CELL * CELL / 1e6 < LEAST {
-            continue;
+        for (cells, height) in by_height(&piece, &wall, &over) {
+            let inside: Vec<&Cell> = cells.iter().filter(|c| !wall.contains(c)).collect();
+            if (inside.len() as f64) * CELL * CELL / 1e6 < LEAST {
+                continue;
+            }
+            let shows = |c: &&&Cell| over.get(**c).is_some_and(|z| z.iter().any(|z| (z - height).abs() <= BAND));
+            let seen = inside.iter().filter(shows).count() as f64 / inside.len() as f64;
+            if seen < SEEN {
+                continue;
+            }
+            let Some(ring) = outer_loop(&cells) else { continue };
+            // Laid along the walls' directions, simplified more where that crosses itself; else as it is simplified.
+            let plain = simplify(&ring, TOLERANCE);
+            let laid = [TOLERANCE, 2.0 * TOLERANCE, 4.0 * TOLERANCE]
+                .into_iter()
+                .filter(|_| !directions.is_empty())
+                .map(|t| snapped(&simplify(&ring, t), &directions))
+                .find(|r| simple(r));
+            let boundary = match laid {
+                Some(r) => r,
+                None if simple(&plain) => plain,
+                None => continue,
+            };
+            let area = super::roofs::signed_area(&boundary) / 1e6;
+            let mut reasons = Vec::new();
+            if seen < SURE_SEEN {
+                reasons.push(format!("the scan shows a floor over {:.0}% of it", seen * 100.0));
+            }
+            out.push(FloorFound { key: 0, boundary, area, height, seen, confidence: (seen / SURE_SEEN).min(1.0), reasons });
         }
-        let seen = inside.iter().filter(|c| shown.contains(c)).count() as f64 / inside.len() as f64;
-        if seen < SEEN {
-            continue;
-        }
-        let Some(ring) = outer_loop(&piece) else { continue };
-        // Laid along the walls' directions, simplified more where that crosses itself; else as it is simplified.
-        let plain = simplify(&ring, TOLERANCE);
-        let laid = [TOLERANCE, 2.0 * TOLERANCE, 4.0 * TOLERANCE]
-            .into_iter()
-            .filter(|_| !directions.is_empty())
-            .map(|t| snapped(&simplify(&ring, t), &directions))
-            .find(|r| simple(r));
-        let boundary = match laid {
-            Some(r) => r,
-            None if simple(&plain) => plain,
-            None => continue,
-        };
-        let area = super::roofs::signed_area(&boundary) / 1e6;
-        let mut reasons = Vec::new();
-        if seen < SURE_SEEN {
-            reasons.push(format!("the scan shows a floor over {:.0}% of it", seen * 100.0));
-        }
-        out.push(FloorFound { key: 0, boundary, area, seen, confidence: (seen / SURE_SEEN).min(1.0), reasons });
     }
     for (k, f) in out.iter_mut().enumerate() {
         f.key = k as u32 + 1;
     }
+    out
+}
+
+/// A piece of the plan (`piece`: the walls in it, `wall`, and what they close in) split by the heights its rooms' floors
+/// show (`over`): each part's cells (its rooms', and the walls' nearest them) and its height. A room's floor is the highest
+/// surface many of its points lie at (so not the ceiling of the storey under it); rooms side by side within [`SAME`] are
+/// one part; a room the scan shows no floor in, or a part under [`LEAST`], joins the part beside it nearest its height.
+fn by_height(piece: &HashSet<Cell>, wall: &HashSet<Cell>, over: &HashMap<Cell, Vec<f64>>) -> Vec<(HashSet<Cell>, f64)> {
+    let near4 = |c: Cell| [(c.0 + 1, c.1), (c.0 - 1, c.1), (c.0, c.1 + 1), (c.0, c.1 - 1)];
+    // The rooms: what the walls close in, apart.
+    let mut room_of: HashMap<Cell, usize> = HashMap::new();
+    let mut rooms: Vec<Vec<Cell>> = Vec::new();
+    let mut cells: Vec<Cell> = piece.iter().filter(|c| !wall.contains(c)).copied().collect();
+    cells.sort_unstable();
+    for start in cells {
+        if room_of.contains_key(&start) {
+            continue;
+        }
+        let k = rooms.len();
+        let mut room = vec![start];
+        room_of.insert(start, k);
+        let mut i = 0;
+        while i < room.len() {
+            for q in near4(room[i]) {
+                if piece.contains(&q) && !wall.contains(&q) && !room_of.contains_key(&q) {
+                    room_of.insert(q, k);
+                    room.push(q);
+                }
+            }
+            i += 1;
+        }
+        rooms.push(room);
+    }
+    if rooms.is_empty() {
+        return Vec::new();
+    }
+    // The walls' cells to the room nearest each, through the walls.
+    let mut queue: std::collections::VecDeque<Cell> = std::collections::VecDeque::new();
+    let mut owner: HashMap<Cell, usize> = room_of.clone();
+    let mut seeds: Vec<(&Cell, &usize)> = room_of.iter().collect();
+    seeds.sort_unstable();
+    for (c, _) in seeds {
+        queue.push_back(*c);
+    }
+    while let Some(c) = queue.pop_front() {
+        let Some(&k) = owner.get(&c) else { continue };
+        for q in near4(c) {
+            if piece.contains(&q) && !owner.contains_key(&q) {
+                owner.insert(q, k);
+                queue.push_back(q);
+            }
+        }
+    }
+    // Each room's floor height, and the rooms side by side (their cells or their walls' touching).
+    let heights: Vec<Option<(f64, usize)>> = rooms
+        .iter()
+        .map(|room| {
+            let under: Vec<f64> = room.iter().filter_map(|c| over.get(c)).flatten().map(|z| -z).collect();
+            (under.len() >= SHOWN_LEAST).then(|| super::ceilings::lowest_broad(&under).map(|h| (-h, under.len()))).flatten()
+        })
+        .collect();
+    let mut beside: Vec<HashMap<usize, usize>> = vec![HashMap::new(); rooms.len()];
+    for (c, a) in &owner {
+        for q in near4(*c) {
+            if let Some(b) = owner.get(&q).filter(|b| *b != a) {
+                *beside[*a].entry(*b).or_default() += 1;
+            }
+        }
+    }
+    // Rooms seen side by side within SAME of each other together; then the others to the part beside them nearest.
+    let mut part: Vec<usize> = (0..rooms.len()).collect();
+    fn root(part: &mut [usize], mut i: usize) -> usize {
+        while part[i] != i {
+            part[i] = part[part[i]];
+            i = part[i];
+        }
+        i
+    }
+    for a in 0..rooms.len() {
+        for b in beside[a].keys().copied().collect::<Vec<_>>() {
+            if let (Some((ha, _)), Some((hb, _))) = (heights[a], heights[b])
+                && (ha - hb).abs() <= SAME
+            {
+                let (x, y) = (root(&mut part, a), root(&mut part, b));
+                part[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    // A part's height: its rooms' heights, weighted by the points that show them; its area.
+    let part_height = |part: &mut Vec<usize>, heights: &[Option<(f64, usize)>]| -> HashMap<usize, (f64, usize)> {
+        let mut sum: HashMap<usize, (f64, usize)> = HashMap::new();
+        for (i, h) in heights.iter().enumerate() {
+            if let Some((h, n)) = h {
+                let r = root(part, i);
+                let e = sum.entry(r).or_insert((0.0, 0));
+                e.0 += h * *n as f64;
+                e.1 += n;
+            }
+        }
+        sum.into_iter().map(|(r, (s, n))| (r, (s / n.max(1) as f64, n))).collect()
+    };
+    let area = |part: &mut Vec<usize>| -> HashMap<usize, usize> {
+        let mut a: HashMap<usize, usize> = HashMap::new();
+        for (i, room) in rooms.iter().enumerate() {
+            *a.entry(root(part, i)).or_default() += room.len();
+        }
+        a
+    };
+    // Rooms with no height, then parts too small, join the part beside them nearest their height (most border on a tie);
+    // one with nothing seen beside it stays as it is.
+    let mut stuck: HashSet<usize> = HashSet::new();
+    for _ in 0..rooms.len() {
+        let known = part_height(&mut part, &heights);
+        let sizes = area(&mut part);
+        let lone = (0..rooms.len()).map(|i| root(&mut part, i)).find(|r| {
+            !stuck.contains(r) && (!known.contains_key(r) || (sizes.get(r).copied().unwrap_or(0) as f64) * CELL * CELL / 1e6 < LEAST)
+        });
+        let Some(r) = lone else { break };
+        let own = known.get(&r).map(|h| h.0);
+        // The parts beside the lone part's rooms, with how much border.
+        let mut by: HashMap<usize, usize> = HashMap::new();
+        for (a, near) in beside.iter().enumerate() {
+            if root(&mut part, a) != r {
+                continue;
+            }
+            for (&b, &n) in near {
+                let rb = root(&mut part, b);
+                if rb != r {
+                    *by.entry(rb).or_default() += n;
+                }
+            }
+        }
+        let off = |p: &usize| own.map_or(0.0, |h| known.get(p).map_or(f64::INFINITY, |k| (k.0 - h).abs()));
+        let target = by
+            .iter()
+            .filter(|(p, _)| known.contains_key(p))
+            .min_by(|a, b| off(a.0).total_cmp(&off(b.0)).then(b.1.cmp(a.1)).then(a.0.cmp(b.0)))
+            .map(|(p, _)| *p);
+        match target {
+            Some(t) => part[r] = t,
+            None => {
+                stuck.insert(r);
+            }
+        }
+    }
+    let known = part_height(&mut part, &heights);
+    let mut out: HashMap<usize, HashSet<Cell>> = HashMap::new();
+    for (c, k) in &owner {
+        let r = root(&mut part, *k);
+        if known.contains_key(&r) {
+            out.entry(r).or_default().insert(*c);
+        }
+    }
+    let mut out: Vec<(HashSet<Cell>, f64)> = out.into_iter().map(|(r, cells)| (cells, known[&r].0)).collect();
+    out.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.len().cmp(&b.0.len())));
     out
 }
 
@@ -245,14 +391,19 @@ mod tests {
         WallPrint { id: 1, start: a, end: b, thickness: 300.0 }
     }
 
-    /// The floor seen over `x0..x1` by `y0..y1`, a point every 50 mm.
-    fn seen(x0: f64, x1: f64, y0: f64, y1: f64) -> Vec<[f64; 2]> {
+    /// The floor seen over `x0..x1` by `y0..y1` at 0, a point every 50 mm.
+    fn seen(x0: f64, x1: f64, y0: f64, y1: f64) -> Vec<[f64; 3]> {
+        seen_at(x0, x1, y0, y1, 0.0)
+    }
+
+    /// The floor seen over `x0..x1` by `y0..y1` at `z`, a point every 50 mm.
+    fn seen_at(x0: f64, x1: f64, y0: f64, y1: f64, z: f64) -> Vec<[f64; 3]> {
         let mut out = Vec::new();
         let mut x = x0;
         while x < x1 {
             let mut y = y0;
             while y < y1 {
-                out.push([x, y]);
+                out.push([x, y, z]);
                 y += 50.0;
             }
             x += 50.0;
@@ -270,7 +421,7 @@ mod tests {
             wall([10_000.0, 6000.0], [0.0, 6000.0]),
             wall([0.0, 6000.0], [0.0, 0.0]),
         ];
-        let found = find(&walls, &seen(200.0, 9800.0, 200.0, 5800.0));
+        let found = find(&walls, &seen(200.0, 9800.0, 200.0, 5800.0), 0.0);
         assert_eq!(found.len(), 1, "{found:?}");
         let f = &found[0];
         let xs: Vec<f64> = f.boundary.iter().map(|q| q[0]).collect();
@@ -293,7 +444,7 @@ mod tests {
         ];
         walls.push(wall([20_000.0, 0.0], [26_000.0, 0.0]));
         // A floor seen outside, along the lone wall: the street.
-        let found = find(&walls, &seen(19_000.0, 27_000.0, -3000.0, -200.0));
+        let found = find(&walls, &seen(19_000.0, 27_000.0, -3000.0, -200.0), 0.0);
         assert!(found.is_empty(), "{found:?}");
     }
 
@@ -310,8 +461,52 @@ mod tests {
         ];
         let mut pts = seen(200.0, 9800.0, 200.0, 3800.0);
         pts.extend(seen(200.0, 3800.0, 3800.0, 8800.0));
-        let found = find(&walls, &pts);
+        let found = find(&walls, &pts, 0.0);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].boundary.len(), 6, "{:?}", found[0].boundary);
+    }
+
+    /// Two rooms side by side, 5 by 4 m each, the wall between them on x 5000; the storey's walls round them.
+    fn two_rooms() -> Vec<WallPrint> {
+        vec![
+            wall([0.0, 0.0], [10_000.0, 0.0]),
+            wall([10_000.0, 0.0], [10_000.0, 4000.0]),
+            wall([10_000.0, 4000.0], [0.0, 4000.0]),
+            wall([0.0, 4000.0], [0.0, 0.0]),
+            wall([5000.0, 0.0], [5000.0, 4000.0]),
+        ]
+    }
+
+    #[test]
+    fn rooms_at_heights_apart_have_a_floor_each_at_its_own_meeting_on_the_wall_between_them() {
+        // The west room's floor at 0, the east's 150 up; the ceiling of the storey under both 300 down.
+        let mut pts = seen_at(200.0, 4800.0, 200.0, 3800.0, 0.0);
+        pts.extend(seen_at(5200.0, 9800.0, 200.0, 3800.0, 150.0));
+        pts.extend(seen_at(200.0, 9800.0, 200.0, 3800.0, -280.0));
+        let mut found = find(&two_rooms(), &pts, 0.0);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        found.sort_by(|a, b| a.height.total_cmp(&b.height));
+        assert!(found[0].height.abs() < 5.0 && (found[1].height - 150.0).abs() < 5.0, "{found:#?}");
+        let xs = |f: &FloorFound| {
+            let x: Vec<f64> = f.boundary.iter().map(|q| q[0]).collect();
+            (x.iter().copied().fold(f64::INFINITY, f64::min), x.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+        };
+        let (west, east) = (xs(&found[0]), xs(&found[1]));
+        assert!((west.0 + 150.0).abs() <= 100.0 && (west.1 - 5000.0).abs() <= 100.0, "{west:?}");
+        assert!((east.0 - 5000.0).abs() <= 100.0 && (east.1 - 10_150.0).abs() <= 100.0, "{east:?}");
+        assert!(found.iter().all(|f| f.confidence >= 0.99), "{found:#?}");
+    }
+
+    #[test]
+    fn rooms_within_a_finish_of_each_other_and_a_room_not_scanned_are_one_floor() {
+        // Tiles 20 mm over the boards next door: one floor; and with the east room not scanned at all, one floor too.
+        let mut pts = seen_at(200.0, 4800.0, 200.0, 3800.0, 0.0);
+        pts.extend(seen_at(5200.0, 9800.0, 200.0, 3800.0, 20.0));
+        let found = find(&two_rooms(), &pts, 0.0);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].height.abs() < 15.0, "{found:#?}");
+        let found = find(&two_rooms(), &seen_at(200.0, 4800.0, 200.0, 3800.0, 0.0), 0.0);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!((found[0].area - 10.3 * 4.3).abs() < 2.0, "{found:#?}");
     }
 }

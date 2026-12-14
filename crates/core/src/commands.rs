@@ -13052,10 +13052,9 @@ fn scan_floors(s: &mut Session, p: &Value) -> R {
     for (level, prints) in &walls {
         let Some(level_id) = m.elements.id(*level) else { continue };
         let elevation = m.elevation(*level);
-        let (height, points) =
+        let points =
             crate::scan_model::floors::floor_points(&m, &pc, prints, elevation, spacing, s.progress.as_deref()).map_err(|e| bad(c, e))?;
-        let Some(height) = height else { continue };
-        for f in crate::scan_model::floors::find(prints, &points) {
+        for f in crate::scan_model::floors::find(prints, &points, elevation) {
             let ring: Vec<P2> = f.boundary.iter().map(|q| P2(q[0], q[1])).collect();
             let inner = inner_points(&ring);
             let covered = |hit: &dyn Fn(P2) -> bool| inner.iter().filter(|q| hit(**q)).count() * 2 >= inner.len().max(1);
@@ -13074,7 +13073,7 @@ fn scan_floors(s: &mut Session, p: &Value) -> R {
                     "boundary": f.boundary.iter().map(|q| [tenth(q[0]), tenth(q[1])]).collect::<Vec<_>>(),
                     "area": tenth(f.area), "seen": (f.seen * 100.0).round() / 100.0,
                     "confidence": (f.confidence * 100.0).round() / 100.0, "reasons": f.reasons,
-                    "offset": tenth(height - elevation),
+                    "offset": tenth(f.height - elevation),
                 }),
                 f.confidence,
             ));

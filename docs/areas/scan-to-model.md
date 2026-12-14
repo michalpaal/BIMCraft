@@ -215,9 +215,14 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **What the walls close in.** Each level's walls rastered in 100 mm cells as thick as they are, gaps up to 1.2 m closed
     (`SHUT`: doors, a wall not found); what the outside can't reach is closed in, and each piece of walls and what they
     close in is a floor's candidate, 2 m² at least (`LEAST`).
-  - **Its height.** The most points' height within 300 mm of the level (`NEAR_LEVEL`, by 10 mm bins), so a level a little
-    off the floor the scan shows still finds it; the floor's points within 60 mm of that (`BAND`), its top built there
-    (`offset`).
+  - **Its height, room by room.** The scan read within 300 mm of the level (`NEAR_LEVEL`), so a level a little off the floor
+    the scan shows still finds it. Each room the walls close in has its floor's height: the highest of the 10 mm bins
+    (three together) holding half the fullest's points at least, so not the ceiling of the storey under it, from 20 points
+    (`SHOWN_LEAST`). Rooms side by side within 30 mm (`SAME`: tiles beside boards) are one floor; rooms at heights further
+    apart are floors of their own, each built at its height (`offset`), meeting on the middle of the wall between them, as
+    Revit models a step in a storey: an offset from the level, not a level of its own (a storey half a storey apart is a
+    level, which `scan_levels` finds). A room the scan shows no floor in, or a part under 2 m², joins the floor beside it
+    nearest its height (the longest border on a tie). Its points within 60 mm of its height (`BAND`) are what it is seen by.
   - **Where the scan shows it.** A candidate the scan shows a floor over 15% of (`SEEN`) is proposed, sure from 50%. The
     street outside, at the same height, is no floor: the walls close none of it in.
   - **Its outline** along the walls' outer faces: the cells' outline simplified (150 mm, then 300 and 600 where laid along
@@ -229,7 +234,10 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **On the first test project**, over the walls found on its four levels: three floors in under half a second, two on the
     raised ground floor (181 and 311 m², 14 and 10 corners) and one on the upper (159 m²), each along the walls' outer
     faces. The level at the street has walls but no floor seen inside, the third a roof over it.
-  - Still to come: openings in a floor (a stair's well) and a slab's thickness where both its faces were scanned.
+    With the floor's height read room by room, its raised ground floor's rooms (1276 to 1304) and its attic's (4797 and
+    4803) stay one floor each: they are within a finish of each other.
+  - Still to come: a sloped floor (a ramp, a balcony falling to its drain) as a floor with a slope, and a slab's thickness
+    where both its faces were scanned.
 - <a id="ceilings"></a>**`scan_ceilings {cloud, level?, spacing?, apply?, existing?, again?}`.** The ceilings a scan shows
   over the rooms each level's walls close in (`scan_model/ceilings.rs`), after the walls are built.
   - **The rooms.** The walls rastered as for floors (100 mm cells, gaps up to 1.2 m closed), and each piece of what they
