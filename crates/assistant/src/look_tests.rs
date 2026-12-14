@@ -236,3 +236,20 @@ fn grok_is_asked_at_xai_with_the_users_key_and_sees_the_picture_a_tool_made() {
     let said = crate::openrouter::parse_as(crate::xai::WHO, 401, r#"{"error": {"message": "bad key"}}"#).unwrap_err();
     assert!(said.starts_with("xAI says HTTP 401"), "{said}");
 }
+
+#[test]
+fn a_picture_too_big_to_send_comes_back_smaller_and_says_so() {
+    let (mut s, id, _dir) = scanned();
+    let level = s.model.levels()[0].0;
+    let args = json!({"cloud": id, "level": level, "size": 2000});
+    let full = tools::run(&mut s, &Call { id: "c".into(), name: "look".into(), args: args.clone() }, Access::Edit, true).unwrap();
+    let full_len = full["pngBase64"].as_str().unwrap().len();
+    // Under a cap that picture is over, the same look is drawn smaller until it fits, and the reply says it was.
+    let cap = full_len / 2;
+    let small = tools::look_capped(&mut s, &args, Access::Edit, cap).unwrap();
+    assert!(small["pngBase64"].as_str().unwrap().len() <= cap, "{}", small["width"]);
+    assert!(small["width"].as_u64().unwrap() < full["width"].as_u64().unwrap(), "{small:?}");
+    assert!(small["note"].as_str().unwrap().contains("smaller"), "{}", small["note"]);
+    // One no size fits is refused as before.
+    assert!(tools::look_capped(&mut s, &args, Access::Edit, 10).is_err());
+}

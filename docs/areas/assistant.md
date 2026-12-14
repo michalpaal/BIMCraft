@@ -155,7 +155,8 @@ them in) or a vertical section that shows heights. Its reply's `legend` says wha
 
 - **Consent.** The palette's *Pictures* setting, off by default (`Chat::pictures`, kept in the settings): pictures of a scanned
   building go to the provider the user chose. Without it `look` is refused, and the assistant judges from the numbers alone.
-- **Caps.** At most `MAX_LOOK_SIZE` (1600) px a side and `MAX_LOOK_IMAGE` (1 MB) of PNG; `look` takes no `path`, so it writes no
+- **Caps.** At most `MAX_LOOK_SIZE` (1600) px a side and `MAX_LOOK_IMAGE` (1 MB) of PNG: a picture over it (a dense part of a scan in a small
+  box) is drawn again at two thirds the size until it fits, and its `note` says so. `look` takes no `path`, so it writes no
   file. `execute` with `look` or `scan_look` is the `look` tool (small models ask that way), and a list of walls a model copied into it
   is replaced by `walls: true`, so a long list cut short never reaches the picture.
 - **Each provider's form.** The picture goes with the tool's result: Anthropic as an image block inside the `tool_result`, Gemini as

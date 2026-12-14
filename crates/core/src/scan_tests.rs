@@ -495,6 +495,30 @@ fn scan_look_draws_the_scan_cut_through_a_storey_with_the_proposed_walls_and_a_g
     let found = run(&mut s, "scan_look", json!({"cloud": id, "level": level, "walls": true, "size": 800}));
     assert_eq!(found["proposed"], json!(walls.as_array().unwrap().len()), "{found}");
     assert_eq!(found["band"], walls_reply["band"], "the picture cuts the band the walls were found in");
+    // With them, what the picture shows: each wall's key, ends, thickness, faces and how sure, so an agent reads them there.
+    let keys = |v: &Value| -> Vec<u64> { v.as_array().unwrap().iter().map(|w| w["key"].as_u64().unwrap()).collect() };
+    assert_eq!(keys(&found["walls"]), keys(&walls), "{found}");
+    let one = &found["walls"][0];
+    assert_eq!((&one["from"], &one["thickness"], &one["faces"]), (&walls[0]["from"], &walls[0]["thickness"], &walls[0]["faces"]));
+    // A box shows those in it only: the partition on x 6000, not the walls far west of it.
+    let zoom =
+        run(&mut s, "scan_look", json!({"cloud": id, "level": level, "walls": true, "size": 400, "box": [[5500, 2000], [6500, 4000]]}));
+    let near: Vec<u64> = walls
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| {
+            w["from"][0].as_f64().unwrap().min(w["to"][0].as_f64().unwrap()) <= 6500.0
+                && w["from"][0].as_f64().unwrap().max(w["to"][0].as_f64().unwrap()) >= 5500.0
+        })
+        .filter(|w| {
+            w["from"][1].as_f64().unwrap().min(w["to"][1].as_f64().unwrap()) <= 4000.0
+                && w["from"][1].as_f64().unwrap().max(w["to"][1].as_f64().unwrap()) >= 2000.0
+        })
+        .map(|w| w["key"].as_u64().unwrap())
+        .collect();
+    assert!(!near.is_empty() && near.len() < walls.as_array().unwrap().len(), "{near:?}");
+    assert_eq!(keys(&zoom["walls"]), near, "{zoom}");
     assert!(s.execute("scan_look", &json!({"cloud": id, "walls": true, "section": {"from": [0, 0], "to": [5000, 0]}})).is_err());
     // Both replies give the band as elevations: on a level that is not at 0 the picture still cuts where the walls were found.
     let raised = run(&mut s, "level", json!({"elevation": 300.0, "name": "Raised"}))["id"].as_u64().unwrap();

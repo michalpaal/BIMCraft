@@ -156,6 +156,43 @@ pub fn to_text(v: &Value) -> String {
     format!("{}… [{} more bytes left out: ask for less, with a filter, a category or a limit]", &text[..cut], text.len() - cut)
 }
 
+/// The look tool, its picture held to `cap` bytes of base64: one over it is drawn again at two thirds the size, down to the
+/// smallest, and the reply's `note` says so (a dense part of a scan in a small box makes a big PNG).
+pub(crate) fn look_capped(session: &mut Session, args: &Value, access: Access, cap: usize) -> Result<Value, String> {
+    let mut params = serde_json::Map::new();
+    for key in ["cloud", "level", "band", "box", "walls", "section", "colour"] {
+        // A list of walls a model copied may be cut short or be columns: what scan_walls finds is drawn instead.
+        if key == "walls" && args.get(key).is_some_and(Value::is_array) {
+            params.insert(key.into(), json!(true));
+            continue;
+        }
+        if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+            params.insert(key.into(), v.clone());
+        }
+    }
+    let asked = args.get("size").and_then(Value::as_u64).unwrap_or(1200).clamp(MIN_LOOK_SIZE, MAX_LOOK_SIZE);
+    let mut size = asked;
+    loop {
+        params.insert("size".into(), json!(size));
+        let mut v = exec(session, "scan_look", Value::Object(params.clone()), access)?;
+        match v["pngBase64"].as_str() {
+            Some(png) if png.len() <= cap => {
+                if size < asked {
+                    let said = v["note"].as_str().map(|n| format!("{n}; ")).unwrap_or_default();
+                    v["note"] = json!(format!("{said}drawn smaller, {size} px for {asked}, to be small enough to send"));
+                }
+                return Ok(v);
+            }
+            Some(_) if size > MIN_LOOK_SIZE => size = (size * 2 / 3).max(MIN_LOOK_SIZE),
+            Some(_) => return Err("that picture is too big to send even small: ask for a smaller box".into()),
+            None => return Err("scan_look gave no picture".into()),
+        }
+    }
+}
+
+/// The smallest picture the look tool draws, px.
+const MIN_LOOK_SIZE: u64 = 200;
+
 fn exec(session: &mut Session, command: &str, params: Value, access: Access) -> Result<Value, String> {
     bridge::run(session, &Request::Execute { command: command.into(), params, read_only: false }, access)
 }
@@ -235,25 +272,7 @@ pub fn run(session: &mut Session, call: &Call, access: Access, pictures: bool) -
                             scan_walls' confidence and reasons say what each proposal rests on"
                     .into());
             }
-            let mut params = serde_json::Map::new();
-            for key in ["cloud", "level", "band", "box", "walls", "section", "colour"] {
-                // A list of walls a model copied may be cut short or be columns: what scan_walls finds is drawn instead.
-                if key == "walls" && args.get(key).is_some_and(Value::is_array) {
-                    params.insert(key.into(), json!(true));
-                    continue;
-                }
-                if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
-                    params.insert(key.into(), v.clone());
-                }
-            }
-            let size = args.get("size").and_then(Value::as_u64).unwrap_or(1200).clamp(200, MAX_LOOK_SIZE);
-            params.insert("size".into(), json!(size));
-            let v = exec(session, "scan_look", Value::Object(params), access)?;
-            match v["pngBase64"].as_str() {
-                Some(png) if png.len() <= MAX_LOOK_IMAGE => Ok(v),
-                Some(_) => Err("that picture is too big to send: ask for a smaller size or a smaller box".into()),
-                None => Err("scan_look gave no picture".into()),
-            }
+            look_capped(session, &args, access, MAX_LOOK_IMAGE)
         }
         TODO => todos(&args).map(|_| json!("checklist shown")),
         other => {

@@ -574,7 +574,9 @@ person.
   (furniture, a sill), green only its middle, orange only its top (a beam, a lintel). Blue, green and orange side by side in a broad
   strip is a sloping surface the band cuts (a roof over an attic, a vault, a ramp), lowest blue: not a wall. With `walls`, the
   proposals are drawn over it in magenta, labelled `#key` and how sure, fainter when less; `walls: true` runs `scan_walls` and draws
-  what it finds in the band it found it in. The model's own walls are filled tan.
+  what it finds in the band it found it in, and lists in the reply those the picture shows, short (key, ends, thickness, faces,
+  how sure; their reasons while 40 or fewer): a storey's hundred proposals in full would be cut from an agent's reply, a box's
+  dozen fit with their reasons. The model's own walls are filled tan.
 - **A section** (`section: {from, to, depth}`): the points within `depth` of a vertical plane seen square to it, black where they run
   through the whole depth (what the plane cuts: a floor, a ceiling, a vault), blue nearer one side; the project's levels are drawn
   in dark red with their names. It shows the scan's whole height unless `heights` narrows it.

@@ -467,7 +467,8 @@ pub static ALL: &[Command] = &[
          to strong yellow, where a reflection through glass reads weak and sparse; `density`), the model's walls the band cuts \
          filled tan, `walls` (proposals) drawn magenta with their keys and how sure each is, and a grid labelled in mm, north \
          up. A PNG as `pngBase64` (or written to `path`, a .png), with `box`, `band`, `mm_per_px` (a pixel at column i and row \
-         j is x = box[0][0] + i·mm_per_px, y = box[1][1] − j·mm_per_px), `grid` and `legend`, what the colours mean. Changes \
+         j is x = box[0][0] + i·mm_per_px, y = box[1][1] − j·mm_per_px), `grid` and `legend`, what the colours mean; with `walls: true`, `walls` too: those the plan shows (key, from, \
+         to, thickness, faces, confidence, and reasons while they are 40 or fewer), so a `box` lists a crowded part's. Changes \
          nothing",
         scan_look,
         Files::Conditional,
@@ -12241,6 +12242,31 @@ fn scan_levels(s: &mut Session, p: &Value) -> R {
 
 /// A picture of a scan cut through a storey, the model's walls and proposals over it (`scan_model::look`): what a model
 /// looks at to triage proposals, and a person to see what the finders saw.
+/// Of scan_walls' proposals, those a plan's box shows (any part of them in it), each short enough that a storey's fit in an
+/// agent's reply: its key, ends, thickness, faces and how sure, with its reasons while there are few (a box shows fewer).
+fn shown_walls(walls: &[Value], lo: [f64; 2], hi: [f64; 2]) -> Vec<Value> {
+    const WITH_REASONS: usize = 40;
+    let within = |w: &Value, i: usize| {
+        let (a, b) = (w["from"][i].as_f64().unwrap_or(f64::NAN), w["to"][i].as_f64().unwrap_or(f64::NAN));
+        a.min(b) <= hi[i] && a.max(b) >= lo[i]
+    };
+    let shown: Vec<&Value> = walls.iter().filter(|w| within(w, 0) && within(w, 1)).collect();
+    let few = shown.len() <= WITH_REASONS;
+    shown
+        .into_iter()
+        .map(|w| {
+            let mut v = json!({
+                "key": w["key"], "from": w["from"], "to": w["to"], "thickness": w["thickness"], "faces": w["faces"],
+                "confidence": w["confidence"],
+            });
+            if few && w["reasons"].as_array().is_some_and(|r| !r.is_empty()) {
+                v["reasons"] = w["reasons"].clone();
+            }
+            v
+        })
+        .collect()
+}
+
 fn scan_look(s: &mut Session, p: &Value) -> R {
     use crate::scan_model::look;
     let c = "scan_look";
@@ -12354,6 +12380,8 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
             })
             .collect()
     };
+    // What `walls: true` found, listed with the picture: those it shows.
+    let mut found_walls: Vec<Value> = Vec::new();
     let marks = match p.get("walls") {
         v if absent(v) => Vec::new(),
         Some(Value::Bool(false)) => Vec::new(),
@@ -12369,7 +12397,9 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
             if let (Some(lo), Some(hi)) = (found["band"][0].as_f64(), found["band"][1].as_f64()) {
                 band = [lo - base, hi - base];
             }
-            marks_of(found["walls"].as_array().map_or(&[][..], Vec::as_slice))?
+            let list = found["walls"].as_array().map_or(&[][..], Vec::as_slice);
+            found_walls = list.to_vec();
+            marks_of(list)?
         }
         Some(Value::Bool(true)) => return Err(bad(c, "`walls: true` draws scan_walls' proposals on a plan, not on a section")),
         Some(Value::Array(list)) => marks_of(list)?,
@@ -12426,6 +12456,9 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
             info["band"] = json!([r(band.0), r(band.1)]);
             info["built"] = json!(built.len());
             info["proposed"] = json!(marks.len());
+            if !found_walls.is_empty() {
+                info["walls"] = json!(shown_walls(&found_walls, [picture.u.0, picture.v.0], [picture.u.1, picture.v.1]));
+            }
         }
         look::View::Section { from, to, depth, levels, .. } => {
             info["section"] = json!({"from": [r(from[0]), r(from[1])], "to": [r(to[0]), r(to[1])], "depth": r(*depth)});
