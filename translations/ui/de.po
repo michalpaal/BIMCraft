@@ -7135,7 +7135,7 @@ msgstr "Abbruch"
 msgid "Density"
 msgstr ""
 
-#: crates/core/src/commands.rs:23242
+#: crates/core/src/commands.rs:23261
 msgid "Dependent"
 msgstr "Abhängig"
 
@@ -7234,7 +7234,7 @@ msgstr "Oberkante/Unterkante lösen"
 msgid "Detach Top/Base: the tops and bases of the walls and columns their own again"
 msgstr ""
 
-#: crates/core/src/commands.rs:23035
+#: crates/core/src/commands.rs:23054
 #: crates/ui-egui/src/draw.rs:704
 #: crates/ui-egui/src/editor/document.rs:783
 #: crates/ui-egui/src/editor/document.rs:828
@@ -7669,7 +7669,7 @@ msgid "Done."
 msgstr ""
 
 #: crates/core/src/commands.rs:818
-#: crates/ui-egui/src/scan.rs:1574
+#: crates/ui-egui/src/scan.rs:1577
 msgid "Door"
 msgstr "Tür"
 
@@ -12676,7 +12676,7 @@ msgstr ""
 msgid "Left out: {}"
 msgstr "Ausgelassen: {}"
 
-#: crates/ui-egui/src/scan.rs:1561
+#: crates/ui-egui/src/scan.rs:1564
 msgid "Left out: {} cells under roofs, {} standing over the ground (cars, trees, walls)."
 msgstr ""
 
@@ -15711,7 +15711,7 @@ msgstr "Keine Treffer für die Suche."
 msgid "Nothing of this kind is linked or imported."
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1676
+#: crates/ui-egui/src/scan.rs:1679
 msgid "Nothing off and nothing missing."
 msgstr ""
 
@@ -18701,7 +18701,7 @@ msgid "Properties over the Project Browser on the left, every panel and tool sho
 msgstr ""
 
 #: crates/core/src/commands.rs:1169
-#: crates/core/src/commands.rs:14993
+#: crates/core/src/commands.rs:15012
 #: crates/ui-egui/src/lib.rs:5912
 msgid "Property Line"
 msgstr ""
@@ -25907,7 +25907,7 @@ msgid "Topology: {} ({} triangles)"
 msgstr ""
 
 #: crates/core/src/commands.rs:1219
-#: crates/core/src/commands.rs:15035
+#: crates/core/src/commands.rs:15054
 #: crates/ui-egui/src/scan.rs:351
 msgid "Toposolid"
 msgstr ""
@@ -26601,7 +26601,7 @@ msgstr ""
 msgid "Unlock alignment"
 msgstr "Ausrichtung entsperren"
 
-#: crates/core/src/commands.rs:23621
+#: crates/core/src/commands.rs:23640
 msgid "Unnamed"
 msgstr "Unbenannt"
 
@@ -27747,7 +27747,7 @@ msgstr ""
 #: crates/core/src/commands.rs:831
 #: crates/ui-egui/src/lib.rs:7600
 #: crates/ui-egui/src/orbit/placement.rs:34
-#: crates/ui-egui/src/scan.rs:1574
+#: crates/ui-egui/src/scan.rs:1577
 msgid "Window"
 msgstr "Fenster"
 
@@ -28515,7 +28515,7 @@ msgstr ""
 msgid "begins with"
 msgstr "beginnt mit"
 
-#: crates/ui-egui/src/scan.rs:1686
+#: crates/ui-egui/src/scan.rs:1689
 msgid "behind the scan"
 msgstr ""
 
@@ -28532,7 +28532,7 @@ msgstr ""
 msgid "callout: `{}` is not a scale from 1 to 50"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1633
+#: crates/ui-egui/src/scan.rs:1636
 msgid "ceiling seen over"
 msgstr ""
 
@@ -28734,7 +28734,7 @@ msgstr "Familie"
 msgid "family {}"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1668
+#: crates/ui-egui/src/scan.rs:1671
 msgid "farther"
 msgstr ""
 
@@ -28751,7 +28751,7 @@ msgstr ""
 msgid "fitted spline"
 msgstr "angepasster Spline"
 
-#: crates/ui-egui/src/scan.rs:1633
+#: crates/ui-egui/src/scan.rs:1636
 msgid "floor seen over"
 msgstr ""
 
@@ -28797,7 +28797,7 @@ msgstr ""
 msgid "grid type {}"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1547
+#: crates/ui-egui/src/scan.rs:1550
 msgid "ground points"
 msgstr ""
 
@@ -28821,7 +28821,7 @@ msgstr ""
 msgid "historical"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1686
+#: crates/ui-egui/src/scan.rs:1689
 msgid "in front of the scan"
 msgstr ""
 
@@ -28966,7 +28966,7 @@ msgstr ""
 msgid "not loaded"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1684
+#: crates/ui-egui/src/scan.rs:1687
 msgid "off by"
 msgstr ""
 
@@ -29015,8 +29015,8 @@ msgstr ""
 msgid "picture"
 msgstr "Bild"
 
-#: crates/ui-egui/src/scan.rs:1689
-#: crates/ui-egui/src/scan.rs:1697
+#: crates/ui-egui/src/scan.rs:1692
+#: crates/ui-egui/src/scan.rs:1700
 msgid "points"
 msgstr ""
 
@@ -29193,7 +29193,7 @@ msgstr ""
 msgid "shaft: {}"
 msgstr "Schacht: {}"
 
-#: crates/ui-egui/src/scan.rs:1579
+#: crates/ui-egui/src/scan.rs:1582
 msgid "sill"
 msgstr ""
 
@@ -29201,7 +29201,7 @@ msgstr ""
 msgid "slope arrow: `{}` is not a slope"
 msgstr "Neigungspfeil: `{}` ist keine Neigung"
 
-#: crates/ui-egui/src/scan.rs:1625
+#: crates/ui-egui/src/scan.rs:1628
 msgid "sloped {}°"
 msgstr ""
 
@@ -29275,7 +29275,7 @@ msgstr "die Linie kann nicht entfernt werden, solange {} darauf gezeichnet ist"
 msgid "the model has no levels"
 msgstr "das Modell hat keine Geschosse"
 
-#: crates/ui-egui/src/scan.rs:1669
+#: crates/ui-egui/src/scan.rs:1672
 msgid "the model lacks it"
 msgstr ""
 
@@ -29419,7 +29419,7 @@ msgstr "Spannung"
 msgid "voltages"
 msgstr "Spannungen"
 
-#: crates/ui-egui/src/scan.rs:1581
+#: crates/ui-egui/src/scan.rs:1584
 msgid "wall"
 msgstr ""
 
@@ -29427,7 +29427,7 @@ msgstr ""
 msgid "wall: {}"
 msgstr "Wand: {}"
 
-#: crates/ui-egui/src/scan.rs:1615
+#: crates/ui-egui/src/scan.rs:1618
 msgid "well open over it"
 msgstr ""
 
@@ -29452,7 +29452,7 @@ msgstr "was in der Notiz steht"
 msgid "where this number comes from"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1612
+#: crates/ui-egui/src/scan.rs:1615
 msgid "wide"
 msgstr ""
 
@@ -29466,15 +29466,15 @@ msgstr "Leitungstyp"
 msgid "wire types"
 msgstr "Leitungstypen"
 
-#: crates/ui-egui/src/scan.rs:1665
+#: crates/ui-egui/src/scan.rs:1668
 msgid "within 10 mm"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1666
+#: crates/ui-egui/src/scan.rs:1669
 msgid "within 20 mm"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1667
+#: crates/ui-egui/src/scan.rs:1670
 msgid "within 50 mm"
 msgstr ""
 
@@ -30044,7 +30044,7 @@ msgstr ""
 msgid "{} km² (at most {})"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1613
+#: crates/ui-egui/src/scan.rs:1616
 msgid "{} landings"
 msgstr ""
 
@@ -30189,7 +30189,7 @@ msgstr ""
 msgid "{} outlines replaced by their building parts"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1622
+#: crates/ui-egui/src/scan.rs:1625
 msgid "{} over the level"
 msgstr ""
 
@@ -30252,7 +30252,7 @@ msgstr ""
 msgid "{} redefined from lines"
 msgstr "{} aus Linien neu definiert"
 
-#: crates/ui-egui/src/scan.rs:1610
+#: crates/ui-egui/src/scan.rs:1613
 msgid "{} risers of {}"
 msgstr ""
 
@@ -30332,6 +30332,10 @@ msgstr ""
 #: crates/ui-rune/src/family/tools/edit.rs:533
 #: crates/ui-rune/src/family/tools/modify.rs:333
 msgid "{} takes forms, reference planes, reference lines and dimensions: take symbols, connectors and nested instances out of the selection, or move them."
+msgstr ""
+
+#: crates/ui-egui/src/scan.rs:1525
+msgid "{} thick, its lining seen inside"
 msgstr ""
 
 #: crates/ui-egui/src/editor/extrusion.rs:189
@@ -30466,7 +30470,7 @@ msgstr ""
 msgid "{} — {}, Offset {}"
 msgstr ""
 
-#: crates/ui-egui/src/scan.rs:1656
+#: crates/ui-egui/src/scan.rs:1659
 msgid "{}% of the scan has the model near · in the middle {} off"
 msgstr ""
 

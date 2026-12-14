@@ -535,7 +535,8 @@ pub static ALL: &[Command] = &[
          built as one flat roof whose top is raised to its planes: `heights`, its top's at each corner, and `folds`, the lines \
          it folds along (ridges, hips, valleys), each end [x, y, z]; one that can't be read so is given plane by plane, each a \
          roof of its own with its `heights`, their `group` (a number) and `group_kind`; each roof's `lit`, its points' \
-         intensity in the middle (0 to 255), if the scan has them; `dropped`, roofs left out with `why` (points faint \
+         intensity in the middle (0 to 255), if the scan has them; each roof's `thickness` (mm, square to its slope) where \
+         the scan shows its lining from inside (an attic), its offset then set for it and built of a roof type as thick; `dropped`, roofs left out with `why` (points faint \
          against the roofs', under a third of theirs: what a pane of glass mirrors); \
          and `ground`, the ground's height. It changes nothing unless `apply` is true (every roof) or \
          a list of keys: then each becomes a roof by footprint of the project's roof type, its top at the eaves where the \
@@ -12390,6 +12391,8 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
             let level = levels.iter().rev().find(|l| l.1 <= r.eave - 1000.0).or(levels.first()).copied();
             let mut sloped: Vec<f64> = r.slopes.iter().copied().filter(|s| *s > 0.0).collect();
             let slope = crate::scan_model::median_of(&mut sloped).unwrap_or(0.0);
+            // As thick as its lining seen from inside shows it, else as the default type.
+            let thickness = r.thickness.map_or(thickness, |t| (t / 5.0).round() * 5.0);
             let rise = thickness / slope.to_radians().cos().max(0.2);
             // A plane built by its corners' heights: a flat roof, its top at the lowest, its corners raised.
             let lowest = r.heights.iter().copied().fold(f64::INFINITY, f64::min);
@@ -12432,6 +12435,7 @@ fn scan_roofs(s: &mut Session, p: &Value) -> R {
                 "folds": r.folds,
                 "group_kind": r.group_kind,
                 "lit": r.lit.map(round),
+                "thickness": r.thickness.map(|t| (t / 5.0).round() * 5.0),
             })
         })
         .collect();
@@ -12528,6 +12532,10 @@ fn scan_roof(s: &mut Session, c: &str, r: &Value) -> Result<u64, String> {
     let sloping = slope > 0.0 && (heights.is_empty() || pitched);
     let mut q =
         json!({"level": level, "boundary": boundary, "offset": offset, "overhang": 0.0, "slope": if sloping { slope } else { 0.0 }});
+    // As thick as its lining seen from inside shows it: a roof type as thick.
+    if let Some(t) = r.get("thickness").and_then(Value::as_f64).filter(|t| t.is_finite() && (50.0..=2000.0).contains(t)) {
+        q["type"] = json!(scan_roof_type(s, t)?);
+    }
     if sloping {
         for k in ["slopes", "gables"] {
             if let Some(v) = r.get(k).filter(|v| !absent(Some(v))) {
@@ -12546,7 +12554,8 @@ fn scan_roof(s: &mut Session, c: &str, r: &Value) -> Result<u64, String> {
             return Ok(made);
         }
         delete(s, &json!({"ids": [made]}))?;
-        let thickness = s.model.default_type("roof").and_then(|n| s.model.types.roof.get(n)).map_or(0.0, |t| t.thickness);
+        let name = q.get("type").and_then(Value::as_str).map(String::from).or_else(|| s.model.default_type("roof").map(String::from));
+        let thickness = name.and_then(|n| s.model.types.roof.get(&n).map(|t| t.thickness)).unwrap_or(0.0);
         let elevation = s.model.elevation(level);
         let lowest = heights.iter().copied().fold(f64::INFINITY, f64::min);
         q["offset"] = json!(lowest - elevation - thickness);
@@ -12683,6 +12692,17 @@ fn scan_wall_type(s: &mut Session, thickness: f64) -> Result<String, String> {
             Ok(name)
         }
     }
+}
+
+/// A roof type `thickness` thick (rounded to 5 mm): the project's within 3 mm, else a new `Scan roof <thickness>`.
+fn scan_roof_type(s: &mut Session, thickness: f64) -> Result<String, String> {
+    let thickness = (thickness / 5.0).round() * 5.0;
+    if let Some((name, _)) = s.model.types.roof.iter().find(|(_, t)| (t.thickness - thickness).abs() <= 3.0) {
+        return Ok(name.clone());
+    }
+    let name = format!("Scan roof {thickness}");
+    edit_type(s, &json!({"category": "roof", "name": name, "thickness": thickness}))?;
+    Ok(name)
 }
 
 /// The project's wall type `thickness` thick (rounded to 5 mm) within 3 mm, if it has one.

@@ -191,6 +191,17 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
   - **Falls and spikes.** A flat roof's planes falling to its drains (each under 5°) are one flat roof, built level at their
     middle, while its top falls 600 mm at most. An outline's corner turning back sharper than 20° (a finger of cells out of
     the roof, a slit into it) is left out, after simplifying and after laying it along its directions.
+  - <a id="attic"></a>**An attic under it.** Where the scan was taken inside the attic, the roof's lining (plasterboard under
+    the rafters) shows how thick the roof is: in each of the roof's cells sloping 10° or more, the nearest surface 80 mm to
+    1 m under the plane its top makes there (tiles and battens lie nearer), three points within 20 mm together, its depth
+    taken square to the slope; the median over the roof, where a quarter of its sloping cells show it and half of them
+    agree within 30 mm, is its `thickness` (`undersides`, `LINING_*`). Built, it is of a roof type as thick (the project's
+    within 3 mm, else `Scan roof <thickness>`), its offset set so its top still lies at the scan's eaves, so its underside
+    is where the lining is and Check measures the lining against it. A flat roof's underside is a ceiling's, found by
+    `scan_ceilings`. The lining is no wall: a face is a wall's only where its normal lies within about 15° of level
+    (`STANDS`), and a roof's slope of 15° or more takes it out. Knee walls are walls, found with the storey's, and their
+    tops are attached to the roof over them as every wall's is. On the first test project the roofs are flat but for a
+    shed of 7 m² whose lining the scan doesn't show: every roof keeps the default type.
   - **Building it.** A roof by footprint of the project's roof type on the highest level a metre under the eaves, its
     `offset` set so its top lies at the scan's eaves, the slopes per edge and the gables as found; a flat one flat. A
     folded roof (or a plane on its own) is a flat roof whose corners are raised to its `heights` and which folds along its

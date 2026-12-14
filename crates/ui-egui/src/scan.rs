@@ -1521,6 +1521,9 @@ impl BimApp {
                                 if !r.folds.is_empty() {
                                     text.push_str(&format!("  ·  {} {}", r.folds.len(), t("folds")));
                                 }
+                                if let Some(thick) = r.proposal["thickness"].as_f64() {
+                                    text.push_str(&format!("  ·  {}", tf("{} thick, its lining seen inside", &[&m.units.with_unit(thick)])));
+                                }
                                 text.push_str(&format!("  ·  {}", sure(r.confidence)));
                                 let row = ui.horizontal(|ui| {
                                     ui.label(RichText::new(t(choice_word(r.choice))).color(ink(r.choice, r.confidence)).strong());

@@ -862,6 +862,37 @@ fn scan_roofs_finds_a_gable_roof_its_slopes_and_gables_and_builds_it_with_its_to
 }
 
 #[test]
+fn scan_roofs_reads_a_roof_s_thickness_from_its_lining_seen_in_the_attic_and_builds_it_of_a_type_as_thick() {
+    // The gable house, its roof's lining 280 mm under its top, square to it, seen from the attic between y 1000 and 7000.
+    let k = 35_f64.to_radians().tan();
+    let deep = 280.0 / 35_f64.to_radians().cos();
+    let mut f = vec![level(-4000.0, -4000.0, 14_000.0, 12_000.0, 0.0)];
+    for (x0, y0, x1, y1) in
+        [(0.0, 0.0, 10_000.0, 0.0), (10_000.0, 0.0, 10_000.0, 8000.0), (0.0, 8000.0, 10_000.0, 8000.0), (0.0, 0.0, 0.0, 8000.0)]
+    {
+        f.push(wall(x0, y0, x1, y1, 0.0, 3000.0));
+    }
+    f.push(face([-500.0, -500.0, 3000.0], [11_000.0, 0.0, 0.0], [0.0, 4500.0, 4500.0 * k]));
+    f.push(face([-500.0, 8500.0, 3000.0], [11_000.0, 0.0, 0.0], [0.0, -4500.0, 4500.0 * k]));
+    f.push(face([500.0, 1000.0, 3000.0 + 1500.0 * k - deep], [9000.0, 0.0, 0.0], [0.0, 3000.0, 3000.0 * k]));
+    f.push(face([500.0, 7000.0, 3000.0 + 1500.0 * k - deep], [9000.0, 0.0, 0.0], [0.0, -3000.0, 3000.0 * k]));
+    let mut s = Session::new();
+    let pts = points(&f, 40.0);
+    let path = xyz("roof-lined", "lined.xyz", &pts);
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let r = run(&mut s, "scan_roofs", json!({"cloud": id, "apply": true}));
+    let roof = &r["roofs"][0];
+    assert!((roof["thickness"].as_f64().unwrap() - 280.0).abs() <= 15.0, "{roof}");
+    let Some(crate::model::Element::Roof(built)) = s.model.elements.get(r["made"][0].as_u64().unwrap()) else { panic!("{r}") };
+    let t = s.model.types.roof.get(&built.type_name).map_or(0.0, |t| t.thickness);
+    assert!((t - 280.0).abs() <= 15.0, "{} {t}", built.type_name);
+    // Its top at the eaves still where the scan's is.
+    let top = s.model.elevation(built.level) + built.offset + t / built.slope.to_radians().cos();
+    assert!((top - 3000.0).abs() <= 60.0, "{top} {built:?}");
+}
+
+#[test]
 fn scan_roofs_builds_a_gable_whose_eaves_stand_at_different_heights_as_one_roof_folding_along_its_ridge() {
     // 10 by 8 m at 35°, the south eave at 3000, the north at 3600, each 500 out from the walls.
     let k = 35_f64.to_radians().tan();

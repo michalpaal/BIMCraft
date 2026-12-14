@@ -272,9 +272,14 @@ fn scan_to_model_picks_the_row_of_a_wall_clicked_on_the_plan_or_in_the_3d_view()
 /// A house scanned from above, in metres: the ground round it at 0, and its gable roof over 6 by 5 m, its eaves at 3 m along
 /// y = 0 and y = 5, its ridge along y = 2.5 at 30°.
 fn gabled() -> std::path::PathBuf {
+    gabled_of(false)
+}
+
+/// The gabled house; with its roof's lining, 250 mm under its top square to it, seen from the attic when `lined`.
+fn gabled_of(lined: bool) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("bimcraft-ui-scan-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("gabled.xyz");
+    let path = dir.join(if lined { "lined.xyz" } else { "gabled.xyz" });
     let step = 0.05;
     let k = 30_f64.to_radians().tan();
     let mut text = String::new();
@@ -284,6 +289,9 @@ fn gabled() -> std::path::PathBuf {
             let (x, y) = (-4.0 + f64::from(i) * step, -4.0 + f64::from(j) * step);
             if (0.0..=6.0).contains(&x) && (0.0..=5.0).contains(&y) {
                 put(x, y, 3.0 + (2.5 - (y - 2.5).abs()) * k);
+                if lined && (0.5..=4.5).contains(&y) {
+                    put(x, y, 3.0 + (2.5 - (y - 2.5).abs()) * k - 0.25 / 30_f64.to_radians().cos());
+                }
             } else {
                 put(x, y, 0.0);
             }
@@ -300,7 +308,7 @@ fn roofs(h: &Harness<BimApp>) -> usize {
 #[test]
 fn scan_to_model_proposes_the_roofs_shows_them_on_the_plan_and_builds_the_kept_ones_in_one_step() {
     let mut h = app("");
-    h.state_mut().session.execute("point_cloud", &json!({"path": gabled(), "origin": "file"})).unwrap();
+    h.state_mut().session.execute("point_cloud", &json!({"path": gabled_of(true), "origin": "file"})).unwrap();
     h.run();
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
@@ -312,6 +320,7 @@ fn scan_to_model_proposes_the_roofs_shows_them_on_the_plan_and_builds_the_kept_o
     assert_eq!(d.roofs.len(), 1, "{:?} {:?}", d.roofs, d.message);
     assert_eq!(d.roofs[0].kind, "gable", "{:?}", d.roofs);
     assert_eq!(roofs(&h), before, "nothing built yet");
+    assert!(h.query_by_label_contains("thick, its lining seen inside").is_some(), "the row says how thick the lining shows it");
     // On the plan: its outline drawn round where it stands, and a click inside it picks its row.
     for _ in 0..5 {
         h.run();

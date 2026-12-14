@@ -13,6 +13,13 @@ use crate::progress::Progress;
 
 /// The cells the scan's top is read in, mm square.
 pub const ROOF_CELL: f64 = 100.0;
+/// A roof's lining, seen from inside, lies this deep under its top at least and at most, vertically, mm.
+const LINING_NEAREST: f64 = 80.0;
+const LINING_DEEPEST: f64 = 1000.0;
+/// A roof cell slopes 10° at least (the cosine of its slope at most this) for its lining to be read there.
+const LINING_LEVEL: f64 = 0.985;
+/// The share of a roof's sloping cells that must show its lining.
+const LINING_SEEN: f64 = 0.25;
 /// A roof stands this far over the ground at least, mm: lower, a car's or a bin's top, a step or a terrace.
 const ABOVE: f64 = 2200.0;
 /// A roof's cell faces up at least this much (its normal's upright part, the cosine of 70°): steeper is a wall.
@@ -123,6 +130,8 @@ pub struct RoofFound {
     pub cells: Vec<([i64; 2], usize)>,
     /// How bright its points are, in the middle (0 to 255 over the scan's range), if the scan has intensities.
     pub lit: Option<f64>,
+    /// How thick it is, square to its slope, mm, where the scan shows its underside from inside (an attic's lining).
+    pub thickness: Option<f64>,
     /// Whether a footprint roof sloping on its eave alone (`slopes`, `gables`) is its plane at every corner, within
     /// [`PITCHED`]: built so first, its pitch then edited edge by edge, and by its `heights` where the model can't slope it so.
     pub pitched: bool,
@@ -224,10 +233,82 @@ pub fn roofs(model: &Model, pc: &PointCloud, spacing: f64, min_area: f64, progre
             }
         }
     }
-    drop(read);
     let mut found = from_tops(&tops, min_area, progress);
+    let thick = undersides(read.iter().map(|p| place(*p)), &tops, &found.roofs);
+    drop(read);
+    for (r, t) in found.roofs.iter_mut().zip(thick) {
+        r.thickness = t;
+    }
     found.dropped = faint(&mut found, &lit);
     Ok(found)
+}
+
+/// How thick each roof of `roofs` is where `points` show its underside from inside: in each of its sloping cells (10° at
+/// least: a flat roof's underside is a ceiling's, found as one) the nearest surface under its top, 80 to 1000 mm down
+/// under the plane its neighbours' tops make through it ([`LINING_NEAREST`], [`LINING_DEEPEST`]: tiles and their battens lie
+/// nearer), three points within 20 mm together at least,
+/// its depth square to the slope the cell's neighbours' tops make; the median over the roof where a quarter of its sloping
+/// cells show one ([`LINING_SEEN`]) and they agree (half of them within 30 mm of it), else none.
+pub(crate) fn undersides(
+    points: impl IntoIterator<Item = [f64; 3]>,
+    tops: &HashMap<Cell, [f64; 3]>,
+    roofs: &[RoofFound],
+) -> Vec<Option<f64>> {
+    // The sloping cells of each roof, and the slope's cosine there.
+    let mut owner: HashMap<Cell, (usize, f64, f64, f64)> = HashMap::new();
+    let mut sloping = vec![0usize; roofs.len()];
+    for (i, r) in roofs.iter().enumerate() {
+        for (c, _) in &r.cells {
+            let c = (c[0], c[1]);
+            let z = |d: (i64, i64)| tops.get(&(c.0 + d.0, c.1 + d.1)).map(|t| t[2]);
+            let (Some(e), Some(w), Some(n), Some(s)) = (z((1, 0)), z((-1, 0)), z((0, 1)), z((0, -1))) else { continue };
+            let (gx, gy) = ((e - w) / (2.0 * ROOF_CELL), (n - s) / (2.0 * ROOF_CELL));
+            let cos = 1.0 / (1.0 + gx * gx + gy * gy).sqrt();
+            if cos.is_finite() && cos <= LINING_LEVEL {
+                owner.insert(c, (i, cos, gx, gy));
+                sloping[i] += 1;
+            }
+        }
+    }
+    let mut depths: HashMap<Cell, Vec<f64>> = HashMap::new();
+    for q in points {
+        if !q.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let c = cell_of([q[0], q[1]]);
+        let (Some((_, _, gx, gy)), Some(top)) = (owner.get(&c), tops.get(&c)) else { continue };
+        // How far under the top's plane through the cell, there.
+        let d = top[2] + gx * (q[0] - top[0]) + gy * (q[1] - top[1]) - q[2];
+        if (LINING_NEAREST..=LINING_DEEPEST).contains(&d) {
+            let v = depths.entry(c).or_default();
+            if v.len() < 256 {
+                v.push(d);
+            }
+        }
+    }
+    let mut each: Vec<Vec<f64>> = vec![Vec::new(); roofs.len()];
+    for (c, mut d) in depths {
+        let Some((i, cos, _, _)) = owner.get(&c) else { continue };
+        d.sort_by(f64::total_cmp);
+        let nearest = (0..d.len()).find_map(|a| {
+            let b = d[a..].iter().take_while(|v| **v - d[a] <= 20.0).count();
+            (b >= 3).then(|| d[a + b / 2])
+        });
+        if let Some(n) = nearest {
+            each[*i].push(n * cos);
+        }
+    }
+    each.into_iter()
+        .zip(sloping)
+        .map(|(mut t, n)| {
+            if n == 0 || (t.len() as f64) < LINING_SEEN * n as f64 {
+                return None;
+            }
+            let m = super::median(&mut t)?;
+            let agree = t.iter().filter(|v| (**v - m).abs() <= 30.0).count();
+            (agree * 2 >= t.len()).then_some(m)
+        })
+        .collect()
 }
 
 /// Each roof's brightness, its cells' tops' intensities in the middle; and those faint against the roofs' (under
@@ -774,6 +855,7 @@ fn describe_folded(members: &[usize], region: &HashMap<Cell, usize>, patches: &[
         folds,
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
         lit: None,
+        thickness: None,
         pitched: false,
     })
 }
@@ -896,6 +978,7 @@ fn describe_plane(i: usize, region: &HashMap<Cell, usize>, patches: &[Patch], ce
         folds: Vec::new(),
         cells: p.cells.iter().map(|c| ([c.0, c.1], 0)).collect(),
         lit: None,
+        thickness: None,
         pitched,
     })
 }
@@ -1162,6 +1245,7 @@ fn describe(members: &[usize], patches: &[Patch], cells: &HashMap<Cell, Top>) ->
         folds: Vec::new(),
         cells: parts.iter().enumerate().flat_map(|(i, p)| p.cells.iter().map(move |c| ([c.0, c.1], i))).collect(),
         lit: None,
+        thickness: None,
         pitched: false,
     })
 }
@@ -1799,6 +1883,39 @@ mod tests {
         let r = from_tops(&t, 2.0, None);
         assert_eq!(r.roofs.len(), 2, "{:#?}", r.roofs);
         assert!(r.roofs.iter().all(|x| x.reasons.is_empty()), "{:#?}", r.roofs);
+    }
+
+    #[test]
+    fn a_roof_s_lining_seen_from_the_attic_under_it_gives_its_thickness_and_one_seen_only_from_outside_none() {
+        // A gable roof, 10 by 8 m, 35°, eaves at 3000; its lining 320 mm under its top, square to it, seen from inside
+        // between knee walls 1 m in from the eaves, over an attic floor at 2700; its tiles 30 mm deep.
+        let k = 35_f64.to_radians().tan();
+        let rect = [0.0, 0.0, 10_000.0, 8000.0];
+        let top = |y: f64| 3000.0 + (4000.0 - (y - 4000.0).abs()) * k;
+        let t = with_ground(tops(rect, |_, y| top(y)), rect);
+        let found = from_tops(&t, 2.0, None);
+        assert_eq!(found.roofs.len(), 1, "{:#?}", found.roofs);
+        let mut points = Vec::new();
+        let mut x = 25.0;
+        while x < 10_000.0 {
+            let mut y = 25.0;
+            while y < 8000.0 {
+                points.push([x, y, top(y)]);
+                points.push([x, y, top(y) - 30.0]);
+                if (1000.0..=7000.0).contains(&y) {
+                    points.push([x, y, top(y) - 320.0 / 35_f64.to_radians().cos()]);
+                }
+                points.push([x, y, 2700.0]);
+                y += 50.0;
+            }
+            x += 50.0;
+        }
+        let under = undersides(points.iter().copied(), &t, &found.roofs);
+        let Some(thickness) = under[0] else { panic!("no thickness: {under:?}") };
+        assert!((thickness - 320.0).abs() < 15.0, "{thickness}");
+        // Seen from outside alone: its top and tiles.
+        let outside: Vec<[f64; 3]> = points.iter().copied().filter(|q| q[2] >= top(q[1]) - 40.0).collect();
+        assert_eq!(undersides(outside, &t, &found.roofs), vec![None]);
     }
 
     #[test]
