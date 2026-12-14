@@ -542,8 +542,9 @@ const MASONRY: f64 = 1800.0;
 /// How far two faces thicker apart than [`THICK`] run together at least to be masonry's, mm: an old wall's faces are broken by
 /// its doors and its vaults' springs.
 const MASONRY_RUN: f64 = 800.0;
-/// Round a storey's floor (mm under and over it) where what is scanned is its floor: inside a wall there is none.
-const FLOOR_SEEN: (f64, f64) = (300.0, 300.0);
+/// Round a storey's floor (mm under and over it) where what is scanned is its floor: inside a wall there is none. An old
+/// house's floors step, a room's half a metre over the storey's.
+const FLOOR_SEEN: (f64, f64) = (300.0, 650.0);
 /// How far inside a wall's faces its floor is looked for, mm: next to a face a room's floor runs up to it, and the cells the
 /// floor is kept in are [`STEP`] wide.
 const FLOOR_INSET: f64 = 250.0;

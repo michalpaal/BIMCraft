@@ -1804,11 +1804,14 @@ fn scan_stairs_lays_out_a_stair_from_its_treads_builds_it_with_a_shaft_through_i
 /// An old house's two rooms, mm, floors at 0 and ceilings at 2700: the west room from x 0 to 5000, the east from 6300 to
 /// 11000, both from y 0 to 6000, with a masonry wall 1300 thick between them, a door through it from y 2000 to 3000 and 2100
 /// high (its floor, reveals and head scanned). In the east room a corridor 1500 wide on y 2000 to 3500 from x 7000 east,
-/// its sides seen from inside it only, its floor scanned.
-fn old_house() -> Vec<Face> {
+/// its sides seen from inside it only, its floor scanned `raised` over the storey's (an old house's floors step).
+fn old_house(raised: f64) -> Vec<Face> {
     let mut f = vec![
         level(0.0, 0.0, 5000.0, 6000.0, 0.0),
-        level(6300.0, 0.0, 11000.0, 6000.0, 0.0),
+        level(6300.0, 0.0, 11000.0, 2000.0, 0.0),
+        level(6300.0, 3500.0, 11000.0, 6000.0, 0.0),
+        level(6300.0, 2000.0, 7000.0, 3500.0, 0.0),
+        level(7000.0, 2000.0, 11000.0, 3500.0, raised),
         level(0.0, 0.0, 5000.0, 6000.0, 2700.0),
         level(6300.0, 0.0, 11000.0, 6000.0, 2700.0),
         wall(0.0, 0.0, 0.0, 6000.0, 0.0, 2700.0),
@@ -1836,8 +1839,14 @@ fn old_house() -> Vec<Face> {
 
 #[test]
 fn scan_walls_pairs_an_old_house_s_masonry_wall_thicker_than_a_metre_but_not_a_corridor_s_sides_with_its_floor_between() {
+    for raised in [0.0, 500.0] {
+        masonry_but_not_a_corridor(raised);
+    }
+}
+
+fn masonry_but_not_a_corridor(raised: f64) {
     let mut s = Session::new();
-    let pts = points(&old_house(), 20.0);
+    let pts = points(&old_house(raised), 20.0);
     let path = xyz("masonry", "masonry.xyz", &pts);
     TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
     let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
@@ -1853,7 +1862,10 @@ fn scan_walls_pairs_an_old_house_s_masonry_wall_thicker_than_a_metre_but_not_a_c
     assert!((masonry.thickness - 1300.0).abs() <= 40.0 && (masonry.from[0] - masonry.to[0]).abs() <= 60.0, "{masonry:?}");
     // The corridor's two sides are not one wall's faces.
     let y = |w: &Proposed| (w.from[1] + w.to[1]) / 2.0;
-    assert!(!walls.iter().any(|w| w.faces == 2 && (y(w) - 2750.0).abs() < 300.0), "the corridor taken for a wall: {walls:#?}");
+    assert!(
+        !walls.iter().any(|w| w.faces == 2 && (y(w) - 2750.0).abs() < 300.0),
+        "the corridor raised {raised} taken for a wall: {walls:#?}"
+    );
 }
 
 /// Two wings of a house turned 13° to each other, as an old house's grew: each a room 6000 by 4000 with walls 300 thick seen

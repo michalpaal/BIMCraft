@@ -74,7 +74,7 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     and run together 1.5 m at least (a facade's window recesses hold blinds' boxes, frames and glass): less sure, with why.
     Old masonry up to 1.8 m thick pairs too, its faces together 0.8 m at least (its doors and vaults' springs break them),
     with nothing scanned between them farther than 100 mm in from either (hand-plastered faces stray), and no floor seen
-    round the storey's floor in their middle third over more of their length than doors take: a corridor's two sides have
+    from 300 mm under the storey's floor to 650 over it (old floors step) in their middle third over more of their length than doors take: a corridor's two sides have
     their floor between. Pairs with nothing between go first. Two faces don't pair when one runs on down under the band (along half of it) and the other hangs
     (along a fifth at most): a wall's face, or a glazed front's, beside a lowered ceiling's step or a beam's side.
   - **Seen from one side.** A face left alone is a wall seen from one side, its body behind the face, away from the room
