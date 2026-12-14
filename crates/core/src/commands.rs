@@ -471,7 +471,7 @@ pub static ALL: &[Command] = &[
         "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
          [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?, terrain?, \
          openings?: [opening as scan_openings gives it], floors?: [floor as scan_floors gives it], ceilings?: [ceiling as scan_ceilings \
-         gives it]} \
+         gives it], stairs?: [stair as scan_stairs gives it]} \
          builds what a review of `scan_levels`, `scan_walls` and `scan_roofs` kept, without reading the scan again: a level at each elevation \
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
@@ -488,7 +488,8 @@ pub static ALL: &[Command] = &[
          it so, else flat by its `heights`. `terrain` is the ground as scan_terrain replies it ({boundary, points, level}), built as it would build it; \
          `openings` the doors and windows as scan_openings replies them ({wall, kind, offset, width, height, sill}), built after the walls; \
          `floors` the floors as scan_floors replies them ({level, boundary, offset}); `ceilings` the ceilings as \
-         scan_ceilings replies them ({level, at, offset, boundary})",
+         scan_ceilings replies them ({level, at, offset, boundary}); `stairs` the stairs as scan_stairs replies them \
+         ({level, top_level, start, angle, width, riser, tread, landings, well}), each with a shaft through its well",
         scan_accept,
     ),
     edit(
@@ -568,7 +569,7 @@ pub static ALL: &[Command] = &[
          building what each finder is `sure` of (a confidence of 0.8 or more by default, 0 to 1) and leaving the rest for a \
          review: the storeys (scan_levels); on each level, lowest first, its walls and columns (scan_walls), as tall as its \
          storey; the roofs (scan_roofs, the walls under them attached); the floors (scan_floors); the ceilings \
-         (scan_ceilings); the doors and windows \
+         (scan_ceilings); the stairs and their wells (scan_stairs); the doors and windows \
          (scan_openings); the ground (scan_terrain, unless `terrain` is false); each built as scan_accept builds a review's, \
          existing (`existing`, true by default). Then it measures the model against the scan (scan_deviation). Replies, for \
          each step, how many it found and `made` (for walls, each level's), `left`: the proposals it was less sure of, as \
@@ -593,6 +594,26 @@ pub static ALL: &[Command] = &[
          default type on their levels, their tops at their heights, existing as the rest (`existing`, true by default); \
          scan_accept {floors} builds a review's",
         scan_floors,
+    ),
+    edit(
+        "scan_stairs",
+        ui_msg!("Scan Stairs"),
+        &[],
+        "{cloud, level?, spacing?, apply?, existing?, again?} the stairs a scan (`cloud`, the point cloud's id) shows from \
+         each level (or `level` alone, a name, id or GUID) up to the next, near the walls of either (2 m round them), read \
+         `spacing` mm apart (30; 20 to 100): the level surfaces between the two floors, each a tread or a landing (0.06 to \
+         8 m²), that climb by equal risers (100 to 230 mm), four at least; a surface 1.8 times a tread's area is a landing, \
+         and the flights either side of it say its turn (0, 90 or 180, left positive). Each is laid out as `stair` takes it: \
+         its first riser's middle (`start`, a going back for each tread missed), `angle`, `width`, as many risers as the \
+         floors' heights apart make of the risers measured (`riser` each) and their going (`tread`), and `landings` \
+         [{at, turn}], its foot `base_offset` under its level and its top `top_offset` under the next where the scan shows \
+         the floors by its ends off them (a storey in parts, up to 400 mm); and the well the scan shows open in the floor over it (`well`, a box along it, where that floor \
+         shows round it). Where a stair of the level stands already over it, none is proposed, unless `again`. Replies \
+         `stairs` [{key, level, top_level, base_offset, top_offset, start, angle, width, riser, risers, tread, landings, seen, well, outline, \
+         confidence, reasons}], least sure first. `apply` (true, or a list of keys) builds each as a stair from its level to \
+         the next and its well as a shaft through the floor over it, existing as the rest (`existing`, true by default); \
+         scan_accept {stairs} builds a review's",
+        scan_stairs,
     ),
     edit(
         "scan_ceilings",
@@ -12908,10 +12929,11 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
     out["left"]["walls"] = json!(left_walls);
     out["left"]["columns"] = json!(left_columns);
     // The roofs, the walls under them attached; then the floors, the openings and the ground.
-    let steps: [(&str, &str, Value); 4] = [
+    let steps: [(&str, &str, Value); 5] = [
         ("roofs", "roofs", json!({"cloud": cloud})),
         ("floors", "floors", json!({"cloud": cloud})),
         ("ceilings", "ceilings", json!({"cloud": cloud})),
+        ("stairs", "stairs", json!({"cloud": cloud})),
         ("openings", "openings", json!({"cloud": cloud})),
     ];
     for (step, key, q) in steps {
@@ -12919,6 +12941,7 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
             "roofs" => scan_roofs(s, &q),
             "floors" => scan_floors(s, &q),
             "ceilings" => scan_ceilings(s, &q),
+            "stairs" => scan_stairs(s, &q),
             _ => scan_openings(s, &q),
         };
         match found {
@@ -12926,10 +12949,28 @@ fn scan_building(s: &mut Session, p: &Value) -> R {
                 let (kept, left) = split(&r[key]);
                 let mut entry = json!({"found": kept.len() + left.len(), "made": 0});
                 if !kept.is_empty() {
-                    let a = scan_accept(s, &json!({key: kept, "existing": existing}))?;
-                    entry["made"] = json!(count(&a));
-                    if let Some(attached) = a.get("attached") {
-                        entry["attached"] = json!(attached.as_array().map_or(0, Vec::len));
+                    // A step whose building fails, or leaves the model as it may not stand, is taken back and said; the
+                    // rest go on.
+                    let before = Arc::clone(&s.model);
+                    let built = scan_accept(s, &json!({key: kept, "existing": existing})).and_then(|a| {
+                        // As the engine readies a model after a command, so its check reads it as it will stand.
+                        s.model_mut().resolve();
+                        if !s.model.library_in_step() {
+                            s.model_mut().sync_library();
+                        }
+                        s.model.check().map(|_| a)
+                    });
+                    match built {
+                        Ok(a) => {
+                            entry["made"] = json!(count(&a));
+                            if let Some(attached) = a.get("attached") {
+                                entry["attached"] = json!(attached.as_array().map_or(0, Vec::len));
+                            }
+                        }
+                        Err(e) => {
+                            s.model = before;
+                            errors.push(format!("{step}: {e}"));
+                        }
                     }
                 }
                 if let Some(standing) = r.get("modelled").and_then(Value::as_array) {
@@ -13167,6 +13208,169 @@ fn scan_ceilings(s: &mut Session, p: &Value) -> R {
     }
     Ok(out)
 }
+
+/// The stairs a scan shows between each level and the next: `scan_stairs`.
+fn scan_stairs(s: &mut Session, p: &Value) -> R {
+    let c = "scan_stairs";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let spacing = within(c, p, "spacing", STAIR_SPACING, 20.0, 100.0)?;
+    let only = match p.get("level") {
+        v if absent(v) => None,
+        _ => Some(level_param(c, &s.model, p, "level")?),
+    };
+    let apply: Option<Option<Vec<u64>>> = match p.get("apply") {
+        v if absent(v) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(None),
+        Some(Value::Array(keys)) => Some(Some(
+            keys.iter().map(|k| k.as_u64().ok_or_else(|| bad(c, format!("`apply`: {k} is no stair's key")))).collect::<Result<_, _>>()?,
+        )),
+        Some(v) => return Err(bad(c, format!("`apply` is true or a list of stairs' keys, got {v}"))),
+        None => None,
+    };
+    let existing = flag_or(c, p, "existing", true)?;
+    let again = flag_or(c, p, "again", false)?;
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let m = Arc::clone(&s.model);
+    // Each level's walls' box, and the stairs standing on it (the box round their treads).
+    let mut boxes: BTreeMap<Guid, ([f64; 2], [f64; 2])> = BTreeMap::new();
+    let mut standing: BTreeMap<Guid, Vec<PlanBox>> = BTreeMap::new();
+    for (_, e) in m.elements.iter() {
+        match e {
+            Element::Wall(w) if w.panel_of.is_none() => {
+                let b = boxes.entry(w.level).or_insert(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
+                for q in [w.start, w.end] {
+                    b.0 = [b.0[0].min(q.0), b.0[1].min(q.1)];
+                    b.1 = [b.1[0].max(q.0), b.1[1].max(q.1)];
+                }
+            }
+            Element::Stair(st) => {
+                let mut b = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for (ring, _) in crate::stairs::treads(&m, st) {
+                    for q in ring {
+                        b.0 = [b.0[0].min(q.0), b.0[1].min(q.1)];
+                        b.1 = [b.1[0].max(q.0), b.1[1].max(q.1)];
+                    }
+                }
+                standing.entry(st.level).or_default().push(b);
+            }
+            _ => {}
+        }
+    }
+    let mut levels: Vec<(Guid, f64)> = m.levels().into_iter().map(|(i, l)| (m.guid(i), l.elevation)).collect();
+    levels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    let mut found: Vec<(Value, f64)> = Vec::new();
+    let mut key = 0u64;
+    for pair in levels.windows(2) {
+        let ((level, base), (top_level, top)) = (pair[0], pair[1]);
+        if only.is_some_and(|l| l != level) || top - base < STAIR_LEAST_STOREY {
+            continue;
+        }
+        let (Some(level_id), Some(top_id)) = (m.elements.id(level), m.elements.id(top_level)) else { continue };
+        let mut b = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for k in [level, top_level] {
+            if let Some(w) = boxes.get(&k) {
+                b = ([b.0[0].min(w.0[0]), b.0[1].min(w.0[1])], [b.1[0].max(w.1[0]), b.1[1].max(w.1[1])]);
+            }
+        }
+        if !(b.0[0] < b.1[0] && b.0[1] < b.1[1]) {
+            continue;
+        }
+        let off = crate::scan_model::stairs::OFF_LEVEL;
+        let lo = [b.0[0] - STAIR_ROUND, b.0[1] - STAIR_ROUND, base - off];
+        let hi = [b.1[0] + STAIR_ROUND, b.1[1] + STAIR_ROUND, top + off];
+        let (from, to) = crate::scan_model::local_box(&m, &pc, lo, hi);
+        let Some(cloud) = m.clouds.get(&pc.cloud) else { return Err(bad(c, format!("the project holds no scan {}", pc.cloud))) };
+        let read = cloud.points_in(from, to, spacing, crate::scan_model::READ_MOST, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+        let place = m.cloud_place(&pc);
+        let points: Vec<[f64; 3]> = read.into_iter().map(place).filter(|q| q.iter().all(|v| v.is_finite())).collect();
+        for st in crate::scan_model::stairs::find(&points, base, top, spacing) {
+            let mid = st.outline.iter().fold([0.0, 0.0], |a, q| [a[0] + q[0] / 4.0, a[1] + q[1] / 4.0]);
+            if !again
+                && standing.get(&level).into_iter().flatten().any(|(lo, hi)| {
+                    mid[0] >= lo[0] - 300.0 && mid[0] <= hi[0] + 300.0 && mid[1] >= lo[1] - 300.0 && mid[1] <= hi[1] + 300.0
+                })
+            {
+                continue;
+            }
+            key += 1;
+            let riser = (st.top - st.bottom) / f64::from(st.risers);
+            found.push((
+                json!({
+                    "key": key, "level": level_id, "top_level": top_id,
+                    "base_offset": tenth(base - st.bottom), "top_offset": tenth(top - st.top),
+                    "start": [tenth(st.start[0]), tenth(st.start[1])], "angle": (st.angle * 100.0).round() / 100.0,
+                    "width": (st.width / 10.0).round() * 10.0, "riser": tenth(riser), "risers": st.risers,
+                    "tread": (st.tread / 5.0).round() * 5.0,
+                    "landings": st.landings.iter().map(|(at, turn)| json!({"at": at, "turn": turn})).collect::<Vec<_>>(),
+                    "seen": st.seen,
+                    "well": st.well.as_ref().map(|w| w.iter().map(|q| [tenth(q[0]), tenth(q[1])]).collect::<Vec<_>>()),
+                    "outline": st.outline.iter().map(|q| [tenth(q[0]), tenth(q[1])]).collect::<Vec<_>>(),
+                    "confidence": (st.confidence * 100.0).round() / 100.0, "reasons": st.reasons,
+                }),
+                st.confidence,
+            ));
+        }
+    }
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let list: Vec<Value> = found.into_iter().map(|f| f.0).collect();
+    let mut out = json!({"stairs": list});
+    if let Some(keys) = apply {
+        let mut made = Vec::new();
+        for f in list.iter().filter(|f| keys.as_ref().is_none_or(|k| f["key"].as_u64().is_some_and(|key| k.contains(&key)))) {
+            made.extend(scan_stair(s, c, f)?);
+        }
+        if existing {
+            scan_existing(s, &made)?;
+        }
+        out["made"] = json!(made);
+    }
+    Ok(out)
+}
+
+/// A box in plan: its lowest and its highest corner, mm.
+type PlanBox = ([f64; 2], [f64; 2]);
+
+/// What `scan_stairs` reads round the walls, mm; its spacing; and the least storey it looks for a stair in.
+const STAIR_ROUND: f64 = 2000.0;
+const STAIR_SPACING: f64 = 30.0;
+const STAIR_LEAST_STOREY: f64 = 1500.0;
+
+/// A stair a review kept, as `scan_stairs` replies it, built from its level to the next, and its well as a shaft through
+/// the floor over it: their ids.
+fn scan_stair(s: &mut Session, c: &str, f: &Value) -> Result<Vec<u64>, String> {
+    let get = |k: &str| f.get(k).filter(|v| !absent(Some(v))).ok_or_else(|| bad(c, format!("a stair's `{k}` is missing: {f}")));
+    let (level, top_level) = (get("level")?, get("top_level")?);
+    let mut q = json!({"start": get("start")?, "angle": get("angle")?, "level": level, "top_level": top_level});
+    for k in ["width", "riser", "tread", "landings", "base_offset", "top_offset"] {
+        if let Some(v) = f.get(k).filter(|v| !absent(Some(v))) {
+            q[k] = v.clone();
+        }
+    }
+    // A riser a hair over the floors' heights apart over their number, so the stair has as many.
+    if let Some(r) = f.get("riser").and_then(Value::as_f64) {
+        q["riser"] = json!(r + 0.5);
+    }
+    let r = self::stair(s, &q)?;
+    let mut made = vec![r["id"].as_u64().ok_or_else(|| bad(c, "the stair was not made"))?];
+    if let Some(well) = f.get("well").and_then(Value::as_array).filter(|w| w.len() >= 3 && w.len() <= MAX_POINTS) {
+        // Round the floor where the stair ends: its top offset under its top level.
+        let under = f.get("top_offset").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
+        let r =
+            self::shaft(s, &json!({"boundary": well, "level": top_level, "base_offset": -under - WELL_DEPTH, "height": 2.0 * WELL_DEPTH}))?;
+        made.push(r["id"].as_u64().ok_or_else(|| bad(c, "the well was not made"))?);
+    }
+    Ok(made)
+}
+
+/// How far under and over the floor a well's shaft reaches, mm: through the floor, not the storeys round it.
+const WELL_DEPTH: f64 = 500.0;
 
 /// How high over its level a storey's ceiling is looked for from, mm, and how high at most where no level stands over it.
 const CEILING_LOWEST: f64 = 1800.0;
@@ -13746,6 +13950,16 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
             }
         }
         Some(v) => return Err(bad(c, format!("`ceilings` is a list of ceilings as scan_ceilings gives them, at most 10000, got {v}"))),
+        None => {}
+    }
+    match p.get("stairs") {
+        v if absent(v) => {}
+        Some(Value::Array(v)) if v.len() <= 10_000 => {
+            for f in v {
+                made.extend(scan_stair(s, c, f)?);
+            }
+        }
+        Some(v) => return Err(bad(c, format!("`stairs` is a list of stairs as scan_stairs gives them, at most 10000, got {v}"))),
         None => {}
     }
     match p.get("openings") {

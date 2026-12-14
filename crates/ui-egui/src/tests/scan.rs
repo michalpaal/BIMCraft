@@ -416,7 +416,7 @@ fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and
     h.run();
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
-    press(&mut h, "8 Check");
+    press(&mut h, "9 Check");
     press(&mut h, "Check Against the Scan");
     wait(&mut h);
     let d = h.state().scan_to_model.as_ref().unwrap();
@@ -539,6 +539,79 @@ fn scan_to_model_finds_the_ceiling_at_the_height_the_scan_shows_and_builds_it_wh
         .collect();
     assert_eq!(ceilings.len(), 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
     assert!((ceilings[0] - 2700.0).abs() < 15.0, "{ceilings:?}");
+}
+
+/// Two storeys 6 by 3 m inside, floors at 0 and 2800, and a straight stair climbing east from x 500 between y 500 and 1500:
+/// 16 risers of 175, treads 280, under a well open in the upper floor from x 1900.
+fn stair_house() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("bimcraft-ui-scan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("stair.xyz");
+    let step = 0.025;
+    let mut text = String::new();
+    let mut put = |x: f64, y: f64, z: f64| text.push_str(&format!("{x:.3} {y:.3} {z:.3}\n"));
+    let n = |a: f64, b: f64| ((b - a) / step).round() as i32;
+    for i in 0..=n(0.0, 6.0) {
+        for k in 0..=n(0.0, 3.0) {
+            let (x, y) = (f64::from(i) * step, f64::from(k) * step);
+            put(x, y, 0.0);
+            if !(x > 1.9 && (0.5..=1.5).contains(&y)) {
+                put(x, y, 2.8);
+            }
+        }
+    }
+    for r in 1..16 {
+        let x0 = 0.5 + f64::from(r - 1) * 0.28;
+        for i in 0..=n(0.0, 0.28) {
+            for k in 0..=n(0.5, 1.5) {
+                put(x0 + f64::from(i) * step, 0.5 + f64::from(k) * step, f64::from(r) * 0.175);
+            }
+        }
+    }
+    for k in 0..=n(0.0, 5.3) {
+        let z = f64::from(k) * step;
+        for i in 0..=n(0.0, 6.0) {
+            put(f64::from(i) * step, 0.0, z);
+            put(f64::from(i) * step, 3.0, z);
+        }
+        for i in 0..=n(0.0, 3.0) {
+            put(0.0, f64::from(i) * step, z);
+            put(6.0, f64::from(i) * step, z);
+        }
+    }
+    write_whole(&path, &text);
+    path
+}
+
+#[test]
+fn scan_to_model_finds_a_stair_between_the_storeys_and_builds_it_with_its_well_when_kept() {
+    let mut h = app("");
+    let r = h.state_mut().session.execute("point_cloud", &json!({"path": stair_house(), "origin": "file"})).unwrap();
+    assert!(r["id"].as_u64().is_some(), "{r}");
+    h.state_mut().session.execute("scan_accept", &json!({"levels": [0, 2800], "replace_levels": true})).unwrap();
+    let walls = json!([
+        {"from": [-100, -100], "to": [6100, -100], "thickness": 200},
+        {"from": [6100, -100], "to": [6100, 3100], "thickness": 200},
+        {"from": [6100, 3100], "to": [-100, 3100], "thickness": 200},
+        {"from": [-100, 3100], "to": [-100, -100], "thickness": 200},
+    ]);
+    h.state_mut().session.execute("scan_accept", &json!({"walls": walls, "height": 2550})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "8 Stairs");
+    press(&mut h, "Find Stairs");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.stairs.len(), 1, "{:?} {:?}", d.stairs, d.message);
+    assert_eq!(d.stairs[0].proposal["risers"], 16, "{:?}", d.stairs[0].proposal);
+    assert!(d.stairs[0].boundary.len() == 4, "{:?}", d.stairs[0]);
+    press(&mut h, "Keep (A)");
+    press(&mut h, "Create 1 Stairs");
+    let model = &h.state().session.model;
+    let stairs = model.elements.values().filter(|e| matches!(e, Element::Stair(_))).count();
+    let shafts = model.elements.values().filter(|e| matches!(e, Element::Shaft(_))).count();
+    assert_eq!((stairs, shafts), (1, 1), "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
 }
 
 #[test]

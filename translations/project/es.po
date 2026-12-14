@@ -54,7 +54,7 @@ msgstr "Ladrillo"
 msgid "Brick 225 x 75"
 msgstr "Ladrillo 225 x 75"
 
-#: crates/core/src/commands.rs:8636
+#: crates/core/src/commands.rs:8657
 msgid "Camera"
 msgstr "Cámara"
 
@@ -134,11 +134,11 @@ msgstr ""
 msgid "Copper"
 msgstr "Cobre"
 
-#: crates/core/src/commands.rs:3066
+#: crates/core/src/commands.rs:3087
 msgid "Copy"
 msgstr "Copia"
 
-#: crates/core/src/commands.rs:3075
+#: crates/core/src/commands.rs:3096
 msgid "Copy to Clipboard"
 msgstr ""
 
@@ -154,7 +154,7 @@ msgstr ""
 msgid "Crosshatch"
 msgstr "Sombreado cruzado"
 
-#: crates/core/src/commands.rs:3085
+#: crates/core/src/commands.rs:3106
 msgid "Cut to Clipboard"
 msgstr ""
 
@@ -186,7 +186,7 @@ msgstr ""
 msgid "Demand Factor"
 msgstr ""
 
-#: crates/core/src/commands.rs:23020
+#: crates/core/src/commands.rs:23231
 msgid "Dependent"
 msgstr "Dependiente"
 
@@ -204,7 +204,7 @@ msgid "Desk"
 msgstr "Escritorio"
 
 #: crates/core/src/commands/rebar_detail.rs:163
-#: crates/core/src/commands.rs:22813
+#: crates/core/src/commands.rs:23024
 msgid "Detail"
 msgstr "Detalle"
 
@@ -281,9 +281,9 @@ msgstr "Iluminación eléctrica"
 msgid "Electrical Power"
 msgstr "Fuerza eléctrica"
 
-#: crates/core/src/commands.rs:22652
-#: crates/core/src/commands.rs:22680
-#: crates/core/src/commands.rs:28532
+#: crates/core/src/commands.rs:22863
+#: crates/core/src/commands.rs:22891
+#: crates/core/src/commands.rs:28743
 msgid "Elevation"
 msgstr "Elevación"
 
@@ -514,8 +514,8 @@ msgstr "Ancho de la pata"
 msgid "Length"
 msgstr "Longitud"
 
-#: crates/core/src/commands.rs:11752
-#: crates/core/src/commands.rs:13626
+#: crates/core/src/commands.rs:11773
+#: crates/core/src/commands.rs:13827
 #: crates/core/src/model.rs:6770
 #: crates/core/src/takeoff.rs:314
 msgid "Level"
@@ -565,7 +565,7 @@ msgstr "Marca"
 msgid "Masking"
 msgstr "Máscara"
 
-#: crates/core/src/commands.rs:16801
+#: crates/core/src/commands.rs:17012
 #: crates/core/src/schedule.rs:743
 msgid "Mass"
 msgstr "Masa"
@@ -595,8 +595,8 @@ msgstr "Líneas medias"
 msgid "Membrane"
 msgstr "Lámina impermeable"
 
-#: crates/core/src/commands.rs:5780
-#: crates/core/src/commands.rs:26778
+#: crates/core/src/commands.rs:5801
+#: crates/core/src/commands.rs:26989
 #: crates/core/src/curtain.rs:135
 #: crates/core/src/family.rs:3750
 #: crates/core/src/model.rs:8760
@@ -684,7 +684,7 @@ msgstr ""
 msgid "Panel"
 msgstr ""
 
-#: crates/core/src/commands.rs:3093
+#: crates/core/src/commands.rs:3114
 msgid "Paste"
 msgstr ""
 
@@ -738,9 +738,9 @@ msgstr "Porcelana"
 msgid "Profile"
 msgstr ""
 
-#: crates/core/src/commands.rs:6228
-#: crates/core/src/commands.rs:6263
-#: crates/core/src/engine.rs:1483
+#: crates/core/src/commands.rs:6249
+#: crates/core/src/commands.rs:6284
+#: crates/core/src/engine.rs:1484
 #: crates/core/src/title_starters.rs:35
 #: crates/core/src/title_starters.rs:55
 #: crates/core/src/title_starters.rs:75
@@ -751,7 +751,7 @@ msgstr "Proyecto"
 msgid "Project no."
 msgstr ""
 
-#: crates/core/src/commands.rs:14771
+#: crates/core/src/commands.rs:14982
 msgid "Property Line"
 msgstr ""
 
@@ -802,7 +802,7 @@ msgstr ""
 msgid "Roof tiles"
 msgstr "Tejas"
 
-#: crates/core/src/commands.rs:18178
+#: crates/core/src/commands.rs:18389
 msgid "Room"
 msgstr "Habitación"
 
@@ -848,8 +848,8 @@ msgstr "Recrecido"
 msgid "Seat Height"
 msgstr "Altura del asiento"
 
-#: crates/core/src/commands.rs:22540
-#: crates/core/src/commands.rs:28531
+#: crates/core/src/commands.rs:22751
+#: crates/core/src/commands.rs:28742
 #: crates/core/src/schedule.rs:721
 #: crates/core/src/schedule.rs:740
 msgid "Section"
@@ -1033,7 +1033,7 @@ msgstr "Madera"
 msgid "Title"
 msgstr ""
 
-#: crates/core/src/commands.rs:14813
+#: crates/core/src/commands.rs:15024
 msgid "Toposolid"
 msgstr ""
 
@@ -1073,7 +1073,7 @@ msgstr "Altura no delimitada"
 msgid "Unclassified"
 msgstr ""
 
-#: crates/core/src/commands.rs:23399
+#: crates/core/src/commands.rs:23610
 msgid "Unnamed"
 msgstr "Sin nombre"
 
@@ -1107,7 +1107,7 @@ msgstr ""
 msgid "WC"
 msgstr "Inodoro"
 
-#: crates/core/src/commands.rs:779
+#: crates/core/src/commands.rs:800
 msgid "Wall"
 msgstr "Muro"
 

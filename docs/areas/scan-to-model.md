@@ -244,6 +244,40 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     stands over the room's middle, unless `again`.
   - **On the first test project**, in the whole building: 13 ceilings, 11 over the raised ground floor's rooms at 3.13 to
     3.16 m (2 to 54 m²) and 2 over the next at 2.95 m, all sure; the upper storey under the pitched roofs shows none flat.
+- <a id="stairs"></a>**`scan_stairs {cloud, level?, spacing?, apply?, existing?, again?}`.** The stairs between each
+  level and the next, and the wells over them (`scan_model/stairs.rs`), after the walls are built (2 m round them read).
+  - **Treads.** In 100 mm cells, the 30 mm layers holding enough points spread over the cell (a riser's or a wall's points,
+    on a line, don't), joined with their neighbours within 25 mm into level surfaces of 0.06 to 8 m².
+  - **Climbing.** Surfaces a riser apart (100 to 230 mm, within two cells of each other) chained lowest first: for each
+    riser a stair may have (5 mm apart) the longest chain within 25 mm of it, then the one scoring best by its surfaces
+    less as its risers differ from their middle, so a riser letting a stray surface or two in loses. Four at least; a
+    tread's middle within 700 mm of the next unless one is as big as a landing. Each stair found takes its surfaces out and
+    the search goes on.
+  - **The floors by its ends.** A surface as big as a landing near the upper level (0.8 m², within 400 mm) is the floor the
+    stair reaches, and it ends there; else the fullest height a riser or two over its top tread, within 800 mm; under its
+    first likewise. A storey in parts at different heights has its stair from the floor it starts on to the one it
+    reaches: `base_offset` and `top_offset` against the levels.
+  - **Its layout,** as Stair takes it: a surface 1.8 times a tread's area is a landing (`at` the risers under it), the
+    flights either side of it saying its turn (0, ±90, ±180; left positive); each flight's direction and going from its
+    treads' middles, its width from theirs across, its first riser half a going before its first tread (a going more for
+    each tread missed under it), as many risers as the floors' heights apart make of the risers measured.
+  - **The well.** Over the box round its surfaces, the slices along it and across it where the floor over it mostly
+    doesn't show, where the floor shows over a fifth of the metre round it at least: built as a shaft through that
+    floor (500 mm under and over it), so the floor built round it is cut.
+  - **How sure:** the treads seen of those it has (sure from 60%), less where its risers measure other than the floors
+    apart make them, or no well shows over it.
+  - None is proposed where a stair of the level stands over the middle of it, unless `again`.
+  - **The chain's ends.** A surface at either end under half a tread's area is a stray one (a sill, a box) and goes; laid
+    out, the chain grows at its ends by a surface a riser up or down where the next tread would be (within 0.6 of a
+    going), so a stray surface that took a tread's place in the search gives it back. Flights' directions and goings are
+    fitted through all their treads' middles against how many risers up each is, so one stray middle or a tread missed
+    turns them little.
+  - **On the first test project**, in the whole building (26 s): both its stairs, sure and built with their wells. The
+    lower from the raised ground floor (1287) to the upper floor round its top (2981, though the upper level is at 3000
+    and another part of that storey at 3274): 11 risers of 154, going 300, 1.6 m wide, along the building's 33°. The upper,
+    to the attic, 11 risers of 163 the other way. Four less sure proposals (a third to a half of their treads seen) are
+    left to review. Rounding the scan's points to the millimetre changed the lower stair's chain before the ends were
+    cleaned and grown; it no longer does.
 - <a id="terrain"></a>**`scan_terrain {cloud, spacing?, apply?}`.** Finds the ground over the whole scan, as survey points
   a toposolid takes (`scan_model/terrain.rs`).
   - Each 500 mm cell's lowest point (`GROUND_CELL`), read in the same pass as each 100 mm cell's top.
@@ -358,6 +392,7 @@ and running a step or the whole building twice builds nothing twice (`again: tru
 | `scan_roofs` | a roof where the model's roofs stand over half of it: `modelled` lists them |
 | `scan_floors` | a floor where a floor of the level or a roof's underside stands over half of it |
 | `scan_ceilings` | a ceiling where one of the level stands over the room's middle |
+| `scan_stairs` | a stair where one of the level stands over the middle of it |
 | `scan_openings` | a gap where a door or a window stands |
 | `scan_terrain` | everything, where a toposolid stands: `terrain` null, `modelled` lists them |
 
@@ -424,7 +459,7 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
 - **It opens** under the ribbon over the palettes on the left, so the plan and the ribbon stay in sight. Before any step has
   run it says how to go step by step: Find, then review on the plan (A keeps, R drops, N goes on), then Create.
 - **Model the Whole Building**, the window's one coloured button, over the steps, runs them in turn, each found on a thread of its own as its Find
-  button would: the storeys, then each level's walls lowest first, the roofs, the floors, the ceilings, the doors and windows and the
+  button would: the storeys, then each level's walls lowest first, the roofs, the floors, the ceilings, the stairs, the doors and windows and the
   ground, building what each is sure of (Shift+A, then Create) before the next, and at the end the Check. What it was less
   sure of stays in its step to review; a step that fails is said at the end and the rest go on; Cancel stops it. In a
   project modelled in part it adds only what is missing (below).
@@ -435,7 +470,8 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   met walls modelled more than 20 mm off the scan, **Snap N Modelled Walls Off the Scan**.
 - **The scan** placed in the project, picked at the top, and five steps: **1 Storeys**, **2 Walls** (on a level picked),
   **3 Roofs** and **4 Terrain** (both over the whole scan), **5 Openings** (in the walls built), **6 Floors**, **7 Ceilings** (over the rooms the walls close in; drawn and
-  reviewed as the floors are) and **8 Check**.
+  reviewed as the floors are), **8 Stairs** (each its outline on its level's plan, its well dashed; its row its risers,
+  width, landings and whether a well shows) and **9 Check**.
 - **Find Storeys**, **Find Walls**, **Find Roofs** and **Find Terrain** read the scan on a thread of their own (`Session::propose_ahead`,
   which runs `scan_levels`, `scan_walls`, `scan_roofs` or `scan_terrain` on a session of its own and never applies), with the stage, a bar and Cancel.
 - **The list** is sorted least sure first, each row with what was said of it (To review, Keep, Drop, Made), its length,

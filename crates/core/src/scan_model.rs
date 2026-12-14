@@ -15,6 +15,7 @@ pub mod floors;
 pub mod openings;
 pub mod roofs;
 pub mod snap;
+pub mod stairs;
 pub mod terrain;
 
 /// How far apart the points read are by default, mm: fine enough for a floor, coarse enough for a whole building.

@@ -1519,3 +1519,73 @@ fn scan_ceilings_proposes_each_room_s_ceiling_at_its_height_builds_them_and_leav
     let made = run(&mut s, "scan_accept", json!({"ceilings": [one]}));
     assert_eq!(made["made"].as_array().unwrap().len(), 1, "{made}");
 }
+
+/// Two storeys 8 by 5 m inside, floors at 0 and 2800 (the slab 250 thick), and a straight stair between them climbing east
+/// from x 1000 between y 500 and 1500: 16 risers of 175, treads 280, under a well open in the upper floor from x 2400 to
+/// 5200. A table 750 high stands in the room.
+fn with_stair() -> Vec<Face> {
+    let mut f = Vec::new();
+    f.push(level(0.0, 0.0, 8000.0, 5000.0, 0.0));
+    let mut upper = level(0.0, 0.0, 8000.0, 5000.0, 2800.0);
+    upper.holes.push([2400.0, 5200.0, 500.0, 1500.0]);
+    f.push(upper);
+    let mut under = level(0.0, 0.0, 8000.0, 5000.0, 2550.0);
+    under.holes.push([2400.0, 5200.0, 500.0, 1500.0]);
+    f.push(under);
+    for k in 1..16 {
+        let x0 = 1000.0 + f64::from(k - 1) * 280.0;
+        f.push(face([x0, 500.0, f64::from(k - 1) * 175.0], [0.0, 1000.0, 0.0], [0.0, 0.0, 175.0]));
+        f.push(level(x0, 500.0, x0 + 280.0, 1500.0, f64::from(k) * 175.0));
+    }
+    for (z0, z1) in [(0.0, 2550.0), (2800.0, 5300.0)] {
+        f.push(wall(0.0, 0.0, 8000.0, 0.0, z0, z1));
+        f.push(wall(8000.0, 0.0, 8000.0, 5000.0, z0, z1));
+        f.push(wall(8000.0, 5000.0, 0.0, 5000.0, z0, z1));
+        f.push(wall(0.0, 5000.0, 0.0, 0.0, z0, z1));
+    }
+    f.push(level(5500.0, 3000.0, 7000.0, 4000.0, 750.0));
+    f
+}
+
+#[test]
+fn scan_stairs_lays_out_a_stair_from_its_treads_builds_it_with_a_shaft_through_its_well_and_leaves_it_out_once_built() {
+    let mut s = Session::new();
+    let path = xyz("stairs", "stair.xyz", &points(&with_stair(), 20.0));
+    TUNED.with(|t| t.set(Some((Tuning { bucket: 100_000, leaf: 2_000 }, 20_000))));
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": true}))["id"].as_u64().unwrap();
+    run(&mut s, "scan_accept", json!({"levels": [0, 2800], "replace_levels": true}));
+    let mut levels: Vec<(u64, f64)> = s.model.levels().into_iter().map(|(i, l)| (i, l.elevation)).collect();
+    levels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let walls = json!([
+        {"from": [-100, -100], "to": [8100, -100], "thickness": 200},
+        {"from": [8100, -100], "to": [8100, 5100], "thickness": 200},
+        {"from": [8100, 5100], "to": [-100, 5100], "thickness": 200},
+        {"from": [-100, 5100], "to": [-100, -100], "thickness": 200},
+    ]);
+    for (level, _) in &levels {
+        run(&mut s, "scan_accept", json!({"walls": walls, "level": level, "height": 2550}));
+    }
+    run(&mut s, "floor", json!({"level": levels[1].0, "boundary": [[0, 0], [8000, 0], [8000, 5000], [0, 5000]]}));
+    let r = run(&mut s, "scan_stairs", json!({"cloud": id}));
+    let list = r["stairs"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    let st = &list[0];
+    assert_eq!(st["risers"], 16, "{st}");
+    assert_eq!(st["level"], levels[0].0, "{st}");
+    assert!((st["start"][0].as_f64().unwrap() - 1000.0).abs() < 40.0 && (st["start"][1].as_f64().unwrap() - 1000.0).abs() < 40.0, "{st}");
+    assert!(st["angle"].as_f64().unwrap().abs() < 2.0 && (st["width"].as_f64().unwrap() - 1000.0).abs() < 120.0, "{st}");
+    assert!(st["well"].is_array() && st["confidence"].as_f64().unwrap() >= 0.8, "{st}");
+    // Built: the stair, 16 risers to the upper level, and a shaft through the upper floor.
+    let made = run(&mut s, "scan_stairs", json!({"cloud": id, "apply": true}));
+    assert_eq!(made["made"].as_array().unwrap().len(), 2, "{made}");
+    let stair = s.model.elements.values().find_map(|e| match e {
+        crate::model::Element::Stair(st) => Some(st.clone()),
+        _ => None,
+    });
+    let stair = stair.unwrap();
+    let treads = crate::stairs::treads(&s.model, &stair);
+    assert_eq!(treads.len(), 15, "{treads:?}");
+    assert!(s.model.elements.values().any(|e| matches!(e, crate::model::Element::Shaft(_))));
+    let again = run(&mut s, "scan_stairs", json!({"cloud": id}));
+    assert_eq!(again["stairs"], json!([]), "{again}");
+}

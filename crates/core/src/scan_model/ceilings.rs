@@ -144,7 +144,7 @@ pub fn find(walls: &[WallPrint], points: &[[f64; 3]]) -> Vec<CeilingFound> {
 
 /// The lowest height many of `heights` lie at: of [`BIN`] mm bins, the lowest holding [`BROAD`] of the fullest's at least,
 /// refined to its points' mean.
-fn lowest_broad(heights: &[f64]) -> Option<f64> {
+pub(crate) fn lowest_broad(heights: &[f64]) -> Option<f64> {
     let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
     let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !(low.is_finite() && high.is_finite()) {

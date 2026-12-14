@@ -638,10 +638,11 @@ impl Session {
                 | "scan_openings"
                 | "scan_floors"
                 | "scan_ceilings"
+                | "scan_stairs"
                 | "scan_deviation"
         ) {
             return Err(format!(
-                "{id}: only scan_levels, scan_walls, scan_roofs, scan_terrain, scan_openings, scan_floors, scan_ceilings and scan_deviation propose ahead"
+                "{id}: only scan_levels, scan_walls, scan_roofs, scan_terrain, scan_openings, scan_floors, scan_ceilings, scan_stairs and scan_deviation propose ahead"
             ));
         }
         let mut params = params.clone();
