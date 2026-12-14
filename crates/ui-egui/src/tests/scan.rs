@@ -502,6 +502,47 @@ fn scan_to_model_finds_the_floor_the_walls_close_in_and_builds_it_when_kept() {
     assert_eq!(floors, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
 }
 
+/// The room, its floor rising 3% northward from 0 at y 0.
+fn sloped_room() -> std::path::PathBuf {
+    let text = std::fs::read_to_string(room()).unwrap();
+    let mut out = String::new();
+    for line in text.lines() {
+        let v: Vec<f64> = line.split_whitespace().map(|t| t.parse().unwrap()).collect();
+        let z = if v[2] == 0.0 { 0.03 * v[1] } else { v[2] };
+        out.push_str(&format!("{:.3} {:.3} {z:.4}\n", v[0], v[1]));
+    }
+    let path = room().with_file_name("sloped.xyz");
+    write_whole(&path, &out);
+    path
+}
+
+#[test]
+fn scan_to_model_finds_a_sloped_floor_says_how_it_slopes_and_builds_it_sloped_when_kept() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": sloped_room(), "origin": "file"})).unwrap();
+    let walls = json!([
+        {"from": [-100, -100], "to": [6100, -100], "thickness": 200},
+        {"from": [6100, -100], "to": [6100, 4100], "thickness": 200},
+        {"from": [6100, 4100], "to": [-100, 4100], "thickness": 200},
+        {"from": [-100, 4100], "to": [-100, -100], "thickness": 200},
+    ]);
+    h.state_mut().session.execute("scan_accept", &json!({"walls": walls, "height": 2700})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "6 Floors");
+    press(&mut h, "Find Floors");
+    wait(&mut h);
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.floors.len(), 1, "{:?} {:?}", d.floors, d.message);
+    assert!(h.query_by_label_contains("sloped 1.7°").is_some(), "the row says how it slopes");
+    press(&mut h, "Keep (A)");
+    press(&mut h, "Create 1 Floors");
+    let sloped =
+        h.state().session.model.elements.values().filter(|e| matches!(e, Element::Floor(f) if f.slope > 1.6 && f.arrow.is_some())).count();
+    assert_eq!(sloped, 1, "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+}
+
 #[test]
 fn scan_to_model_finds_the_ceiling_at_the_height_the_scan_shows_and_builds_it_when_kept() {
     let mut h = app("");

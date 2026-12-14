@@ -1011,6 +1011,33 @@ fn scan_floors_proposes_the_floor_the_walls_close_in_where_the_scan_shows_one_an
 }
 
 #[test]
+fn scan_floors_builds_a_floor_rising_as_the_scan_shows_as_a_sloped_floor_its_arrow_up_the_rise() {
+    // A room 8 by 5 m whose floor rises 3% northward from 0 at y 0.
+    let mut pts = points(&[level(0.0, 0.0, 8000.0, 5000.0, 0.0)], 50.0);
+    for q in &mut pts {
+        q[2] = 0.03 * q[1];
+    }
+    let mut s = Session::new();
+    let path = xyz("floors", "ramp.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let walls = json!([
+        {"from": [-150, -150], "to": [8150, -150], "thickness": 300},
+        {"from": [8150, -150], "to": [8150, 5150], "thickness": 300},
+        {"from": [8150, 5150], "to": [-150, 5150], "thickness": 300},
+        {"from": [-150, 5150], "to": [-150, -150], "thickness": 300},
+    ]);
+    run(&mut s, "scan_accept", json!({"walls": walls, "height": 2700}));
+    let r = run(&mut s, "scan_floors", json!({"cloud": id, "apply": true}));
+    let f = &r["floors"][0];
+    assert!((f["slope"].as_f64().unwrap() - 0.03f64.atan().to_degrees()).abs() < 0.1, "{r}");
+    let floor = r["made"][0].as_u64().unwrap();
+    let Some(crate::model::Element::Floor(made)) = s.model.elements.get(floor) else { panic!("{r}") };
+    let [tail, head] = made.arrow.unwrap();
+    assert!(head.1 - tail.1 > 4000.0 && (head.0 - tail.0).abs() < 50.0, "up the rise, northward: {tail:?} {head:?}");
+    assert!((made.offset - 0.03 * tail.1).abs() < 10.0 && made.slope > 1.6, "{made:?}");
+}
+
+#[test]
 fn scan_openings_finds_a_door_and_a_window_in_a_wall_builds_them_of_types_their_size_and_leaves_them_out_once_built() {
     // A 300 mm wall 6 m long, both faces scanned but where a door (1.0 to 1.9 m, to 2.1 m up) and a window (3.0 to 4.5 m,
     // 0.9 to 2.4 m up) are; their reveals across it.

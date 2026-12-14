@@ -586,10 +586,12 @@ pub static ALL: &[Command] = &[
         &[],
         "{cloud, level?, spacing?, apply?, existing?} the floors a scan (`cloud`, the point cloud's id) shows on the levels \
          walls stand on (or `level` alone, a name, id or GUID): what each level's walls close in (gaps up to 1.2 m in them \
-         closed: doors, a wall not found), where the scan, read `spacing` mm apart (50; 20 to 200), shows a floor (its height \
-         the most points' within 300 mm of the level, its points within 60 of that) over 15% of it at least, outlined along the walls' outer faces and laid along their directions; \
+         closed: doors, a wall not found), where the scan, read `spacing` mm apart (50; 20 to 200), shows a floor (read within \
+         300 mm of the level, each room's at its own height, rooms within 30 mm of each other one floor; sloped, from 1 in 100 \
+         to 1 in 5, where its top lies on a plane) over 15% of it at least, outlined along the walls' outer faces and laid along their directions; \
          2 m² at least. Where a floor of the level or a roof's underside (from 600 under the level to 300 over it) stands \
-         already, none is proposed. Replies `floors` [{key, level, offset (its height over the level), boundary, \
+         already, none is proposed. Replies `floors` [{key, level, offset (its height over the level; sloped, at its arrow's tail), slope? (degrees), \
+         arrow? ([tail, head], up the slope), boundary, \
          area, seen (the share it shows a floor over), confidence, reasons}], least sure first. `apply` (true, or a list of keys) builds them as floors of the \
          default type on their levels, their tops at their heights, existing as the rest (`existing`, true by default); \
          scan_accept {floors} builds a review's",
@@ -13067,16 +13069,18 @@ fn scan_floors(s: &mut Session, p: &Value) -> R {
                 continue;
             }
             key += 1;
-            found.push((
-                json!({
-                    "key": key, "level": level_id,
-                    "boundary": f.boundary.iter().map(|q| [tenth(q[0]), tenth(q[1])]).collect::<Vec<_>>(),
-                    "area": tenth(f.area), "seen": (f.seen * 100.0).round() / 100.0,
-                    "confidence": (f.confidence * 100.0).round() / 100.0, "reasons": f.reasons,
-                    "offset": tenth(f.height - elevation),
-                }),
-                f.confidence,
-            ));
+            let mut one = json!({
+                "key": key, "level": level_id,
+                "boundary": f.boundary.iter().map(|q| [tenth(q[0]), tenth(q[1])]).collect::<Vec<_>>(),
+                "area": tenth(f.area), "seen": (f.seen * 100.0).round() / 100.0,
+                "confidence": (f.confidence * 100.0).round() / 100.0, "reasons": f.reasons,
+                "offset": tenth(f.height - elevation),
+            });
+            if let Some((slope, [tail, head])) = f.slope {
+                one["slope"] = json!((slope * 100.0).round() / 100.0);
+                one["arrow"] = json!([[tenth(tail[0]), tenth(tail[1])], [tenth(head[0]), tenth(head[1])]]);
+            }
+            found.push((one, f.confidence));
         }
     }
     found.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -13411,7 +13415,12 @@ fn scan_floor(s: &mut Session, c: &str, f: &Value) -> Result<u64, String> {
         .filter(|b| b.len() >= 3 && b.len() <= MAX_POINTS)
         .ok_or_else(|| bad(c, format!("a floor's `boundary` is 3 or more [x, y] mm, got {f}")))?;
     let offset = f.get("offset").and_then(Value::as_f64).filter(|v| v.is_finite() && v.abs() <= 1000.0).unwrap_or(0.0);
-    let r = self::floor(s, &json!({"boundary": boundary, "level": level, "offset": offset}))?;
+    let mut params = json!({"boundary": boundary, "level": level, "offset": offset});
+    if let (Some(slope), Some(arrow)) = (f.get("slope").filter(|v| !absent(Some(v))), f.get("arrow").filter(|v| !absent(Some(v)))) {
+        params["slope"] = slope.clone();
+        params["arrow"] = arrow.clone();
+    }
+    let r = self::floor(s, &params)?;
     r["id"].as_u64().ok_or_else(|| bad(c, "the floor was not made"))
 }
 

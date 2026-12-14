@@ -223,6 +223,13 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     Revit models a step in a storey: an offset from the level, not a level of its own (a storey half a storey apart is a
     level, which `scan_levels` finds). A room the scan shows no floor in, or a part under 2 m², joins the floor beside it
     nearest its height (the longest border on a tie). Its points within 60 mm of its height (`BAND`) are what it is seen by.
+  - **A sloped floor.** In each floor's rooms, each 100 mm cell's top (the highest of its points' heights together, 30 mm
+    apart at most, holding a third of them); a plane fitted through them by least squares, what lies off it (furniture,
+    the storey under it through a well) left out and the plane fitted again, five times. Where it rises from 1 in 100 to
+    1 in 5 (`SLOPE_LEAST`, `SLOPE_MOST`), 30 mm at least across the floor, with 70% of the cells within 15 mm of it
+    (`PLANE_FIT`, `PLANE_SHARE`), the floor is built sloped: `slope` degrees along `arrow`, from its tail at its lowest
+    edge to its highest, its `offset` the height at the tail, seen within 60 mm of the plane. An old floor uneven by a
+    few mm, or one falling to a drain from every side, is built flat: what it is off the scan the Check step shows.
   - **Where the scan shows it.** A candidate the scan shows a floor over 15% of (`SEEN`) is proposed, sure from 50%. The
     street outside, at the same height, is no floor: the walls close none of it in.
   - **Its outline** along the walls' outer faces: the cells' outline simplified (150 mm, then 300 and 600 where laid along
@@ -236,8 +243,9 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
     faces. The level at the street has walls but no floor seen inside, the third a roof over it.
     With the floor's height read room by room, its raised ground floor's rooms (1276 to 1304) and its attic's (4797 and
     4803) stay one floor each: they are within a finish of each other.
-  - Still to come: a sloped floor (a ramp, a balcony falling to its drain) as a floor with a slope, and a slab's thickness
-    where both its faces were scanned.
+    No floor of it slopes.
+  - Still to come: a floor falling to a drain as a floor with shape points, and a slab's thickness where both its faces
+    were scanned.
 - <a id="ceilings"></a>**`scan_ceilings {cloud, level?, spacing?, apply?, existing?, again?}`.** The ceilings a scan shows
   over the rooms each level's walls close in (`scan_model/ceilings.rs`), after the walls are built.
   - **The rooms.** The walls rastered as for floors (100 mm cells, gaps up to 1.2 m closed), and each piece of what they
@@ -503,8 +511,9 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   least sure first, kept or dropped as the rest; every plan draws those in its level's walls as bars across the wall as wide
   as they are, the 3D view each as the rectangle it would cut; picking a row centres on it. **Create N Doors and Windows**
   builds the kept with `scan_accept {openings}`.
-- **Floors** (Find Floors, `scan_floors`) lists each floor with its level, area, how much of it the scan shows and its
-  confidence; its level's plan draws its outline, the 3D view at its height; picking a row opens its level's plan centred on
+- **Floors** (Find Floors, `scan_floors`) lists each floor with its level, area, its height over the level (30 mm or more
+  off it), its slope, how much of it the scan shows and its confidence; its level's plan draws its outline (a sloped
+  floor's arrow up its slope), the 3D view at its height; picking a row opens its level's plan centred on
   it. **Create N Floors** builds the kept with `scan_accept {floors}`.
 - **Check** (Check Against the Scan, `scan_deviation`) says how much of the scan has the model near, its middle distance and
   the share in each band, and lists the elements off (most off first, how far, in front of the scan or behind it) and then

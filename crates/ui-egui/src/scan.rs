@@ -1615,11 +1615,21 @@ impl BimApp {
                                         if v["well"].is_array() { format!("  ·  {}", t("well open over it")) } else { String::new() },
                                     )
                                 } else {
+                                    let v = &o.proposal;
+                                    // A floor's height off its level, and its slope, where it has them.
+                                    let mut how = String::new();
+                                    if d.step == Step::Floors && o.offset.abs() >= 30.0 {
+                                        how += &format!("  ·  {}", tf("{} over the level", &[&m.units.with_unit(o.offset)]));
+                                    }
+                                    if let Some(slope) = v["slope"].as_f64().filter(|_| d.step == Step::Floors) {
+                                        how += &format!("  ·  {}", tf("sloped {}°", &[&format!("{slope:.1}")]));
+                                    }
                                     format!(
-                                        "#{}  {}  ·  {} m²  ·  {} {:.0}%  ·  {}",
+                                        "#{}  {}  ·  {} m²{}  ·  {} {:.0}%  ·  {}",
                                         o.key,
                                         level,
                                         o.area.round(),
+                                        how,
                                         t(if d.step == Step::Ceilings { msg!("ceiling seen over") } else { msg!("floor seen over") }),
                                         o.seen * 100.0,
                                         sure(o.confidence),
@@ -2118,6 +2128,18 @@ fn paint_floors(d: &ScanToModel, m: &bimcraft_core::model::Model, p: &Painter, s
                 w.push(w[0]);
                 p.extend(egui::Shape::dashed_line(&w, Stroke::new(1.5, colour), 6.0, 4.0));
             }
+        }
+        // A sloped floor's arrow, up its slope.
+        if let Some([tail, head]) = o.proposal["arrow"].as_array().and_then(|a| {
+            let q = |i: usize| Some(screen([a.get(i)?[0].as_f64()?, a.get(i)?[1].as_f64()?, z]));
+            Some([q(0)?, q(1)?])
+        }) && tail.is_finite()
+            && head.is_finite()
+        {
+            p.add(egui::Shape::line_segment([tail, head], Stroke::new(1.5, colour)));
+            let along = (head - tail).normalized() * 10.0;
+            let side = egui::vec2(-along.y, along.x) * 0.5;
+            p.add(egui::Shape::convex_polygon(vec![head, head - along + side, head - along - side], colour, Stroke::NONE));
         }
         if current {
             let n = ring.len() as f32;

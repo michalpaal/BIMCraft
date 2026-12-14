@@ -14,6 +14,12 @@ pub const BAND: f64 = 60.0;
 pub const NEAR_LEVEL: f64 = 300.0;
 /// Rooms side by side whose floors lie within this of each other are one floor (a finish's difference), mm.
 const SAME: f64 = 30.0;
+/// A floor's top slopes from 1 in 100 to 1 in 5, rise over run.
+const SLOPE_LEAST: f64 = 0.01;
+const SLOPE_MOST: f64 = 0.2;
+/// How near its plane a sloped floor's cells lie, mm, and the share of them that must.
+const PLANE_FIT: f64 = 15.0;
+const PLANE_SHARE: f64 = 0.7;
 /// The fewest points a room's floor height is read from.
 const SHOWN_LEAST: usize = 20;
 /// Gaps in the walls this many cells wide or less are closed (a door, a wall not found), and so the walls close a room in.
@@ -42,8 +48,10 @@ pub struct WallPrint {
 pub struct FloorFound {
     pub key: u32,
     pub boundary: Vec<[f64; 2]>,
-    /// Its top's height, as the scan shows it over its rooms.
+    /// Its top's height, as the scan shows it over its rooms; where it slopes, at its slope arrow's tail.
     pub height: f64,
+    /// Where its top slopes: degrees it rises along its arrow, and the arrow's tail and head in plan.
+    pub slope: Option<(f64, [[f64; 2]; 2])>,
     /// Its area, m², and the share of what its walls close in the scan shows a floor over.
     pub area: f64,
     pub seen: f64,
@@ -166,7 +174,9 @@ pub fn find(walls: &[WallPrint], points: &[[f64; 3]], elevation: f64) -> Vec<Flo
             if (inside.len() as f64) * CELL * CELL / 1e6 < LEAST {
                 continue;
             }
-            let shows = |c: &&&Cell| over.get(**c).is_some_and(|z| z.iter().any(|z| (z - height).abs() <= BAND));
+            let plane = sloped(&inside, &over);
+            let top = |c: &Cell| plane.as_ref().map_or(height, |p| p.at(middle_of(*c)));
+            let shows = |c: &&&Cell| over.get(**c).is_some_and(|z| z.iter().any(|z| (z - top(c)).abs() <= BAND));
             let seen = inside.iter().filter(shows).count() as f64 / inside.len() as f64;
             if seen < SEEN {
                 continue;
@@ -189,7 +199,24 @@ pub fn find(walls: &[WallPrint], points: &[[f64; 3]], elevation: f64) -> Vec<Flo
             if seen < SURE_SEEN {
                 reasons.push(format!("the scan shows a floor over {:.0}% of it", seen * 100.0));
             }
-            out.push(FloorFound { key: 0, boundary, area, height, seen, confidence: (seen / SURE_SEEN).min(1.0), reasons });
+            // A slope's arrow along its rise, across the floor from its lowest to its highest; its height at the tail.
+            let (height, slope) = match &plane {
+                Some(p) => {
+                    let g = p.gradient.0.hypot(p.gradient.1);
+                    let d = (p.gradient.0 / g, p.gradient.1 / g);
+                    let along = |q: &[f64; 2]| (q[0] - p.at_point[0]) * d.0 + (q[1] - p.at_point[1]) * d.1;
+                    let (lo, hi) = boundary.iter().map(along).fold((f64::INFINITY, f64::NEG_INFINITY), |a, t| (a.0.min(t), a.1.max(t)));
+                    let across: Vec<f64> = boundary.iter().map(|q| (q[1] - p.at_point[1]) * d.0 - (q[0] - p.at_point[0]) * d.1).collect();
+                    let mid = (across.iter().copied().fold(f64::INFINITY, f64::min)
+                        + across.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                        / 2.0;
+                    let point = |t: f64| [p.at_point[0] + d.0 * t - d.1 * mid, p.at_point[1] + d.1 * t + d.0 * mid];
+                    let (tail, head) = (point(lo), point(hi));
+                    (p.at(tail), Some((g.atan().to_degrees(), [tail, head])))
+                }
+                None => (height, None),
+            };
+            out.push(FloorFound { key: 0, boundary, area, height, slope, seen, confidence: (seen / SURE_SEEN).min(1.0), reasons });
         }
     }
     for (k, f) in out.iter_mut().enumerate() {
@@ -353,6 +380,105 @@ fn by_height(piece: &HashSet<Cell>, wall: &HashSet<Cell>, over: &HashMap<Cell, V
     out
 }
 
+/// A floor's top as a plane: its height at a point and how much it rises per mm east and north.
+#[derive(Clone, Debug)]
+struct Plane {
+    at_point: [f64; 2],
+    height: f64,
+    gradient: (f64, f64),
+}
+
+impl Plane {
+    fn at(&self, q: [f64; 2]) -> f64 {
+        self.height + self.gradient.0 * (q[0] - self.at_point[0]) + self.gradient.1 * (q[1] - self.at_point[1])
+    }
+}
+
+fn middle_of(c: Cell) -> [f64; 2] {
+    [(c.0 as f64 + 0.5) * CELL, (c.1 as f64 + 0.5) * CELL]
+}
+
+/// The top of a floor over `cells` as a plane, where it slopes: each cell's floor (the highest of its points' heights
+/// together, [`SAME`] apart at most, holding a third of them, three at least), a plane fitted through them leaving out
+/// what lies off it (furniture, the storey under it through a stair's well), refitted five times. A slope from 1 in 100
+/// to 1 in 5 (`SLOPE_LEAST`, `SLOPE_MOST`), rising [`SAME`] at least across the floor, with most cells on it within
+/// [`PLANE_FIT`]: an old floor uneven by a few mm, or one falling to a drain from all sides, is no slope.
+fn sloped(cells: &[&Cell], over: &HashMap<Cell, Vec<f64>>) -> Option<Plane> {
+    let mut tops: Vec<([f64; 2], f64)> = Vec::new();
+    for c in cells {
+        let Some(z) = over.get(*c) else { continue };
+        let mut z = z.clone();
+        z.sort_by(|a, b| b.total_cmp(a));
+        let least = (z.len() / 3).max(3);
+        let mut i = 0;
+        while i < z.len() {
+            let mut j = i + 1;
+            while j < z.len() && z[j - 1] - z[j] <= SAME {
+                j += 1;
+            }
+            if j - i >= least {
+                let group = &z[i..j];
+                tops.push((middle_of(**c), group[group.len() / 2]));
+                break;
+            }
+            i = j;
+        }
+    }
+    if tops.len() < SHOWN_LEAST {
+        return None;
+    }
+    let n = tops.len() as f64;
+    let at = tops.iter().fold([0.0, 0.0], |a, (q, _)| [a[0] + q[0] / n, a[1] + q[1] / n]);
+    let median = |mut v: Vec<f64>| -> f64 {
+        v.sort_by(f64::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(0.0)
+    };
+    let mid = median(tops.iter().map(|t| t.1).collect());
+    let spread = median(tops.iter().map(|t| (t.1 - mid).abs()).collect());
+    let mut keep: Vec<bool> = tops.iter().map(|t| (t.1 - mid).abs() <= (4.0 * spread).max(2.0 * SAME)).collect();
+    let mut plane = Plane { at_point: at, height: mid, gradient: (0.0, 0.0) };
+    for _ in 0..5 {
+        // Least squares of z = h + a·dx + b·dy over what is kept.
+        let (mut s, mut sx, mut sy, mut sxx, mut sxy, mut syy, mut sz, mut sxz, mut syz) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for ((q, z), k) in tops.iter().zip(&keep) {
+            if !k {
+                continue;
+            }
+            let (x, y) = (q[0] - at[0], q[1] - at[1]);
+            s += 1.0;
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+            syy += y * y;
+            sz += z;
+            sxz += x * z;
+            syz += y * z;
+        }
+        if s < SHOWN_LEAST as f64 {
+            return None;
+        }
+        // Centred on what is kept, the 2 by 2 for the gradient.
+        let (mx, my, mz) = (sx / s, sy / s, sz / s);
+        let (cxx, cxy, cyy, cxz, cyz) = (sxx / s - mx * mx, sxy / s - mx * my, syy / s - my * my, sxz / s - mx * mz, syz / s - my * mz);
+        let det = cxx * cyy - cxy * cxy;
+        if !(det.is_finite() && det > 1e-6) {
+            return None;
+        }
+        let a = (cxz * cyy - cyz * cxy) / det;
+        let b = (cyz * cxx - cxz * cxy) / det;
+        plane = Plane { at_point: at, height: mz - a * mx - b * my, gradient: (a, b) };
+        let off: Vec<f64> = tops.iter().map(|(q, z)| (z - plane.at(*q)).abs()).collect();
+        let spread = median(off.clone());
+        keep = off.iter().map(|o| *o <= (3.0 * 1.4826 * spread).max(PLANE_FIT)).collect();
+    }
+    let on: Vec<f64> = tops.iter().map(|(q, z)| (z - plane.at(*q)).abs()).collect();
+    let fits = on.iter().filter(|o| **o <= PLANE_FIT).count() as f64 / n;
+    let g = plane.gradient.0.hypot(plane.gradient.1);
+    let (lo, hi) = tops.iter().map(|(q, _)| plane.at(*q)).fold((f64::INFINITY, f64::NEG_INFINITY), |a, z| (a.0.min(z), a.1.max(z)));
+    (g.is_finite() && (SLOPE_LEAST..=SLOPE_MOST).contains(&g) && hi - lo >= SAME && fits >= PLANE_SHARE).then_some(plane)
+}
+
 /// The walls' cells: each cell whose middle lies within a wall, grown by half a cell.
 pub(crate) fn wall_cells(walls: &[WallPrint]) -> HashSet<Cell> {
     let mut wall: HashSet<Cell> = HashSet::new();
@@ -432,6 +558,7 @@ mod tests {
         assert!((y0 + 150.0).abs() <= 100.0 && (y1 - 6150.0).abs() <= 100.0, "{:?}", f.boundary);
         assert_eq!(f.boundary.len(), 4, "a rectangle: {:?}", f.boundary);
         assert!((f.area - 10.3 * 6.3).abs() < 2.0 && f.confidence >= 0.99, "{f:?}");
+        assert!(f.slope.is_none(), "{f:?}");
     }
 
     #[test]
@@ -495,6 +622,27 @@ mod tests {
         assert!((west.0 + 150.0).abs() <= 100.0 && (west.1 - 5000.0).abs() <= 100.0, "{west:?}");
         assert!((east.0 - 5000.0).abs() <= 100.0 && (east.1 - 10_150.0).abs() <= 100.0, "{east:?}");
         assert!(found.iter().all(|f| f.confidence >= 0.99), "{found:#?}");
+    }
+
+    #[test]
+    fn a_floor_rising_four_in_a_hundred_is_sloped_along_its_rise_and_one_uneven_by_a_little_is_flat() {
+        // The west room rises 4% eastward from 0 at x 0 (a ramp); the east room is flat, uneven by ±6 mm, at 300.
+        let mut pts: Vec<[f64; 3]> = seen_at(200.0, 4800.0, 200.0, 3800.0, 0.0).into_iter().map(|q| [q[0], q[1], 0.04 * q[0]]).collect();
+        pts.extend(
+            seen_at(5200.0, 9800.0, 200.0, 3800.0, 0.0)
+                .into_iter()
+                .map(|q| [q[0], q[1], 300.0 + 6.0 * (q[0] / 170.0).sin() * (q[1] / 230.0).cos()]),
+        );
+        let mut found = find(&two_rooms(), &pts, 100.0);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        found.sort_by(|a, b| a.boundary[0][0].total_cmp(&b.boundary[0][0]));
+        let (ramp, flat) = (&found[0], &found[1]);
+        let Some((slope, [tail, head])) = ramp.slope else { panic!("no slope: {ramp:#?}") };
+        assert!((slope - 0.04f64.atan().to_degrees()).abs() < 0.1, "{slope}");
+        assert!(head[0] - tail[0] > 3000.0 && (head[1] - tail[1]).abs() < 50.0, "{tail:?} {head:?}");
+        assert!((ramp.height - 0.04 * tail[0]).abs() < 10.0, "{} at {tail:?}", ramp.height);
+        assert!(ramp.confidence >= 0.99, "{ramp:#?}");
+        assert!(flat.slope.is_none() && (flat.height - 300.0).abs() < 10.0, "{flat:#?}");
     }
 
     #[test]
