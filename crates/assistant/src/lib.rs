@@ -22,6 +22,7 @@ mod look_tests;
 pub mod net;
 pub mod openai;
 pub mod openrouter;
+pub mod review;
 pub mod saved;
 pub mod seal;
 #[cfg(test)]

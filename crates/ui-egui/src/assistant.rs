@@ -66,7 +66,7 @@ pub struct State {
     problem: Option<String>,
     pub(crate) input: String,
     /// The providers the user has agreed to send the project's contents to, this session.
-    agreed: BTreeSet<&'static str>,
+    pub(crate) agreed: BTreeSet<&'static str>,
     /// The providers the Classification Manager has been agreed to send its briefs to, this session.
     pub(crate) classify_agreed: BTreeSet<&'static str>,
     /// The environment variable `name` holds, if any: a test gives its own, so the machine's keys are never used.
@@ -743,7 +743,7 @@ impl BimApp {
     }
 
     /// Sends what is in the box: the agreement is the Send of the first time, and the model and provider are the palette's.
-    fn send_assistant(&mut self, ctx: &Context) {
+    pub(crate) fn send_assistant(&mut self, ctx: &Context) {
         if self.cowork.is_some() {
             return self.send_in_session(ctx);
         }

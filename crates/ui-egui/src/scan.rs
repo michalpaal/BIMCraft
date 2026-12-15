@@ -50,6 +50,21 @@ pub(crate) enum Choice {
     Made,
 }
 
+/// What the assistant made of a proposed wall (Check with the Assistant).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Verdict {
+    Wall,
+    Not,
+    Unsure,
+}
+
+/// Check with the Assistant, asked: on which level's walls, and where in the chat's log its message begins, so the verdict is
+/// read from the answer to it and not from an earlier one.
+pub(crate) struct Review {
+    level: Id,
+    from: usize,
+}
+
 /// A storey `scan_levels` proposed.
 #[derive(Clone, Debug)]
 pub(crate) struct StoreyRow {
@@ -78,6 +93,8 @@ pub(crate) struct WallRow {
     /// A column standing free, not a wall: drawn from `from` to `to` (its width, along its angle) `thickness` deep, or round
     /// `length` across.
     pub(crate) column: Option<ColumnShape>,
+    /// What the assistant said of it, when asked.
+    pub(crate) ai: Option<Verdict>,
 }
 
 /// A roof `scan_roofs` proposed.
@@ -416,6 +433,10 @@ pub(crate) struct ScanToModel {
     pub(crate) auto: Option<Auto>,
     /// The walls modelled already that the last Find Walls found standing off the scan.
     pub(crate) modelled_off: Vec<Id>,
+    /// Check with the Assistant, while its answer is awaited.
+    pub(crate) review: Option<Review>,
+    /// The walls the assistant said no proposal lies on: each one's ends.
+    pub(crate) missed: Vec<[[f64; 2]; 2]>,
 }
 
 impl ScanToModel {
@@ -445,6 +466,8 @@ impl ScanToModel {
             attach_walls: true,
             auto: None,
             modelled_off: Vec::new(),
+            review: None,
+            missed: Vec::new(),
         }
     }
 
@@ -525,6 +548,18 @@ impl ScanToModel {
         for (i, c) in choices.iter().enumerate() {
             if *c == Choice::Open {
                 self.set(i, Choice::Accept);
+            }
+        }
+    }
+
+    /// Follow the Assistant: each open wall it called a wall kept, each it called none dropped; the unsure, and what the user
+    /// decided, stay as they are.
+    pub(crate) fn follow_assistant(&mut self) {
+        for w in self.walls.iter_mut().filter(|w| w.choice == Choice::Open) {
+            match w.ai {
+                Some(Verdict::Wall) => w.choice = Choice::Accept,
+                Some(Verdict::Not) => w.choice = Choice::Reject,
+                _ => {}
             }
         }
     }
@@ -612,6 +647,7 @@ pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
             reasons: reasons(w),
             choice: Choice::Open,
             column: None,
+            ai: None,
         })
         .collect();
     // The columns, as walls their width long and their depth thick, along their angle.
@@ -630,6 +666,7 @@ pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
             reasons: reasons(k),
             choice: Choice::Open,
             column: Some(ColumnShape { at, angle, round: k.get("round").and_then(Value::as_bool).unwrap_or(false) }),
+            ai: None,
         }
     }));
     rows.sort_by(|a, b| a.confidence.total_cmp(&b.confidence).then(b.length.total_cmp(&a.length)));
@@ -851,6 +888,8 @@ impl BimApp {
                 Step::Walls => {
                     d.walls = wall_rows(&r);
                     d.walls_level = d.level;
+                    // What the assistant said was of the walls found before.
+                    (d.review, d.missed) = (None, Vec::new());
                     d.height = (f(&r, "top") - f(&r, "base")).max(100.0);
                     d.current = (!d.walls.is_empty()).then_some(0);
                     let n = d.walls.len();
@@ -1228,16 +1267,104 @@ impl BimApp {
         self.canvas.centre(key, bimcraft_core::geom::P2((w.from[0] + w.to[0]) / 2.0, (w.from[1] + w.to[1]) / 2.0));
     }
 
+    /// Check with the Assistant: the palette opens with the message that asks the model to sort the walls found, and sends it
+    /// when the user agreed to send to this provider before (else the palette's Agree and send does, as for any message). The
+    /// model's verdict is read when it has answered ([`BimApp::scan_review_poll`]).
+    fn scan_review(&mut self, ctx: &Context, d: &mut ScanToModel) {
+        let (Some(cloud), Some(level)) = (d.cloud, d.walls_level) else { return };
+        if self.assistant.chat.is_none() {
+            d.message = Some((t("The assistant has no network in this window.").to_string(), true));
+            return;
+        }
+        let name = self.session.model.levels().into_iter().find(|l| l.0 == level).map(|l| l.1.name.clone()).unwrap_or_default();
+        self.show_palette(crate::dock::Palette::Assistant, true);
+        let from = self.assistant.log().len();
+        self.assistant.input = bimcraft_assistant::review::walls_prompt(cloud, level, &name);
+        d.review = Some(Review { level, from });
+        let agreed = self.assistant.agreed.contains(self.assistant.provider.key());
+        if agreed {
+            self.send_assistant(ctx);
+        }
+        let mut text = if agreed {
+            t("The assistant is looking at the walls: its answer is in the Assistant palette.").to_string()
+        } else {
+            t("Read what goes to the provider in the Assistant palette, then press Agree and send.").to_string()
+        };
+        if !self.assistant.pictures {
+            text.push(' ');
+            text.push_str(t("It can't see the scan until Pictures is on in Settings > Assistant: it judges from the numbers alone."));
+        }
+        d.message = Some((text, false));
+    }
+
+    /// Reads the assistant's verdict on the walls once it has answered the message Check with the Assistant sent: each row's,
+    /// and the walls it says were missed.
+    fn scan_review_poll(&mut self, d: &mut ScanToModel) {
+        let Some(review) = &d.review else { return };
+        if self.assistant.busy() {
+            return;
+        }
+        let log = self.assistant.log();
+        let tail = log.get(review.from..).unwrap_or_default();
+        // Not sent yet: the user hasn't agreed (it waits for them), or it couldn't go (no key, no model: the palette says why).
+        let Some(asked) = tail.iter().position(|l| matches!(l, bimcraft_assistant::Line::You(_))) else {
+            if tail.iter().any(|l| matches!(l, bimcraft_assistant::Line::Note(_))) {
+                d.review = None;
+                d.message = Some((t("The message didn't go: the Assistant palette says why.").to_string(), true));
+            }
+            return;
+        };
+        let said: String = tail[asked..]
+            .iter()
+            .filter_map(|l| match l {
+                bimcraft_assistant::Line::Says(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let level = review.level;
+        d.review = None;
+        if d.walls_level != Some(level) {
+            return;
+        }
+        let Some(v) = bimcraft_assistant::review::walls_verdict(&said) else {
+            d.message = Some((t("The assistant gave no verdict: its answer is in the Assistant palette.").to_string(), true));
+            return;
+        };
+        for w in &mut d.walls {
+            w.ai = if v.real.contains(&w.key) {
+                Some(Verdict::Wall)
+            } else if v.not.contains(&w.key) {
+                Some(Verdict::Not)
+            } else if v.unsure.contains(&w.key) {
+                Some(Verdict::Unsure)
+            } else {
+                None
+            };
+        }
+        let count = |x: Verdict| d.walls.iter().filter(|w| w.ai == Some(x)).count().to_string();
+        d.missed = v.missed;
+        d.message = Some((
+            tf(
+                "The assistant: {} walls, {} not walls, {} unsure, {} walls no proposal lies on.",
+                &[&count(Verdict::Wall), &count(Verdict::Not), &count(Verdict::Unsure), &d.missed.len().to_string()],
+            ),
+            false,
+        ));
+    }
+
     /// Insert > Scan to Model: a window beside the views.
     pub(crate) fn scan_to_model_window(&mut self, ctx: &Context) {
         let Some(mut d) = self.scan_to_model.take() else { return };
         self.scan_poll(ctx, &mut d);
+        self.scan_review_poll(&mut d);
         if d.auto.as_ref().is_some_and(|a| a.ready) {
             self.scan_auto_step(&mut d);
         }
         let mut whole = false;
         let mut snap = false;
         let mut snap_off = false;
+        let mut review = false;
         let mut open = true;
         let mut create = false;
         let mut find = None;
@@ -1411,6 +1538,30 @@ impl BimApp {
                             d.accept_all();
                         }
                     });
+                    if d.step == Step::Walls {
+                        ui.horizontal(|ui| {
+                            let free = d.job.is_none() && !running && !self.assistant.busy() && self.cowork.is_none();
+                            if ui
+                                .add_enabled(free && d.walls_level.is_some(), egui::Button::new(t("Check with the Assistant")))
+                                .on_hover_text(t("The assistant looks at the scan with these walls drawn over it, part by part, and says of each whether it is a wall. Its answer is a suggestion: Follow the Assistant keeps and drops by it."))
+                                .on_disabled_hover_text(t("Wait until the assistant and the scan are done; not in a Co-Work session."))
+                                .clicked()
+                            {
+                                review = true;
+                            }
+                            if d.review.is_some() {
+                                ui.label(RichText::new(t("Waiting for the assistant…")).color(pal().muted));
+                            }
+                            let said = d.walls.iter().any(|w| w.choice == Choice::Open && matches!(w.ai, Some(Verdict::Wall | Verdict::Not)));
+                            if ui
+                                .add_enabled(said, egui::Button::new(t("Follow the Assistant")))
+                                .on_hover_text(t("Keeps each open wall the assistant called a wall and drops each it called none; the unsure, and what you decided, stay."))
+                                .clicked()
+                            {
+                                d.follow_assistant();
+                            }
+                        });
+                    }
                     if d.step == Step::Storeys {
                         ui.checkbox(&mut d.replace_levels, t("Delete the other levels (those nothing stands on)"))
                             .on_hover_text(t("Kept levels are numbered from the lowest up either way; a level you named keeps its name."));
@@ -1490,7 +1641,16 @@ impl BimApp {
                                 };
                                 let row = ui.horizontal(|ui| {
                                     ui.label(RichText::new(t(choice_word(w.choice))).color(ink(w.choice, w.confidence)).strong());
-                                    ui.selectable_label(d.current == Some(i), text)
+                                    let r = ui.selectable_label(d.current == Some(i), text);
+                                    if let Some(v) = w.ai {
+                                        let (word, colour) = match v {
+                                            Verdict::Wall => (msg!("AI: wall"), Color32::from_rgb(40, 150, 70)),
+                                            Verdict::Not => (msg!("AI: not a wall"), pal().error),
+                                            Verdict::Unsure => (msg!("AI: unsure"), pal().muted),
+                                        };
+                                        ui.label(RichText::new(t(word)).small().color(colour));
+                                    }
+                                    r
                                 });
                                 if row.inner.clicked() {
                                     d.current = Some(i);
@@ -1749,6 +1909,9 @@ impl BimApp {
         if snap_off {
             let ids = std::mem::take(&mut d.modelled_off);
             self.scan_snap(&mut d, ids);
+        }
+        if review {
+            self.scan_review(ctx, &mut d);
         }
         if create {
             self.scan_create(&mut d);

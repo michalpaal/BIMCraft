@@ -780,3 +780,82 @@ fn find_walls_in_a_room_modelled_in_part_leaves_its_walls_out_counts_what_is_lef
     assert!((w.start.1 + 100.0).abs() < 5.0 && (w.end.1 + 100.0).abs() < 5.0, "{:?} {:?}", w.start, w.end);
     assert!(h.query_by_label("Snap 1 Modelled Walls Off the Scan").is_none());
 }
+
+/// The model's last answer, as Anthropic sends it: words, then the verdict.
+fn answer(text: &str) -> String {
+    json!({"type": "message", "role": "assistant", "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}).to_string()
+}
+
+#[test]
+fn check_with_the_assistant_asks_it_of_the_walls_found_shows_its_verdict_by_each_and_follow_keeps_and_drops_the_open_ones() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "2 Walls");
+    start(&mut h, "Find Walls");
+    let keys: Vec<u64> = {
+        let d = h.state().scan_to_model.as_ref().unwrap();
+        let mut k: Vec<u64> = d.walls.iter().map(|w| w.key).collect();
+        k.sort_unstable();
+        k
+    };
+    assert_eq!(keys.len(), 4);
+    // One the user decided already stays as they said, whatever the model says of it.
+    let first = h.state().scan_to_model.as_ref().unwrap().walls.iter().position(|w| w.key == keys[2]).unwrap();
+    h.state_mut().scan_to_model.as_mut().unwrap().walls[first].choice = Choice::Accept;
+    let verdict = format!(
+        "I looked at the plan, its quarters and a section.\n{{\"real\": [{}, \"{}\"], \"not\": [{}], \"unsure\": [{}], \"missed\": [{{\"from\": [0, 5000], \"to\": [6000, 5000]}}]}}",
+        keys[0], keys[1], keys[2], keys[3]
+    );
+    let net = std::sync::Arc::new(bimcraft_assistant::testing::Fake::default().reply(200, answer(&verdict)));
+    h.state_mut().assistant.attach(net.clone());
+    // With no key the message can't go: the window says so and waits no more.
+    h.state_mut().assistant.env = |_| None;
+    let provider = h.state().assistant.provider.key();
+    h.state_mut().assistant.agreed.insert(provider);
+    press(&mut h, "Check with the Assistant");
+    h.run();
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert!(d.review.is_none() && d.message.as_ref().is_some_and(|m| m.1), "{:?}", d.message);
+    assert!(net.seen().is_empty());
+    h.state_mut().assistant.agreed.clear();
+    h.state_mut().assistant.input.clear();
+    h.state_mut().assistant.env = |_| Some("sk-test-0123456789abcdef".into());
+    press(&mut h, "Check with the Assistant");
+    // Nothing goes before the user agrees, in the palette, which opened with the message in its box.
+    assert!(net.seen().is_empty());
+    assert!(h.state().assistant.input.contains("walls: true"), "{}", h.state().assistant.input);
+    h.get_by_label("Agree and send").scroll_to_me();
+    h.run();
+    press(&mut h, "Agree and send");
+    for _ in 0..200 {
+        let _ = h.try_run();
+        if !h.state().assistant.busy() && h.state().scan_to_model.as_ref().unwrap().walls.iter().all(|w| w.ai.is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let sent = net.seen();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].body.contains("the storey on level") && sent[0].body.contains("\\\"missed\\\""), "{}", sent[0].body);
+    // Each row says what the model made of it, and how many walls it says were missed.
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    let ai = |k: u64| d.walls.iter().find(|w| w.key == k).unwrap().ai;
+    use crate::scan::Verdict;
+    assert_eq!(
+        [ai(keys[0]), ai(keys[1]), ai(keys[2]), ai(keys[3])],
+        [Some(Verdict::Wall), Some(Verdict::Wall), Some(Verdict::Not), Some(Verdict::Unsure)]
+    );
+    assert_eq!(d.missed.len(), 1);
+    assert!(h.query_by_label_contains("AI: not a wall").is_some());
+    // Follow the Assistant: the open rows it called walls kept, those it called not dropped, the unsure left; the user's own stays.
+    press(&mut h, "Follow the Assistant");
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    let choice = |k: u64| d.walls.iter().find(|w| w.key == k).unwrap().choice;
+    assert_eq!(
+        [choice(keys[0]), choice(keys[1]), choice(keys[2]), choice(keys[3])],
+        [Choice::Accept, Choice::Accept, Choice::Accept, Choice::Open]
+    );
+}

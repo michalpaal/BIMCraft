@@ -589,6 +589,13 @@ Two routes:
 1. **An agent over MCP (Claude Code and others).** `scan_look` returns the PNG as `pngBase64`, or writes it to `path`.
 2. **The built-in assistant**: its `look` tool, behind its own consent and caps, with the PNG sent in each provider's form
    ([the assistant](assistant.md#a-picture-of-a-scan-look)). Without consent it triages from the numbers alone.
+3. **Check with the Assistant**, in the window's Walls step, once walls are found: the Assistant palette opens with the message
+   that asks the model to sort them (`bimcraft_assistant::review::walls_prompt`, the prompt the models were measured with) and sends
+   it (the first time to a provider, after the palette's Agree and send; the same key, model and Pictures consent as any message).
+   When the model has answered, the window reads the JSON verdict at its end (`review::walls_verdict`) and shows each row's
+   (*AI: wall*, *AI: not a wall*, *AI: unsure*) and how many walls it says no proposal lies on. **Follow the Assistant** keeps the open
+   rows it called walls and drops those it called none; the unsure, and what the user decided, stay. The model never builds:
+   the user still presses Create. Not in a Co-Work session.
 
 ### What the models made of it (December 2026)
 
