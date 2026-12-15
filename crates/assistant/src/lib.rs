@@ -362,7 +362,7 @@ pub fn complete(provider: Provider, net: &dyn net::Net, model: &str, key: &str, 
         Provider::OpenAi => openai::parse(status, &body),
         Provider::Gemini => gemini::parse(status, &body),
         Provider::OpenRouter => openrouter::parse(status, &body),
-        Provider::Local => openrouter::parse_as(local::WHO, status, &body),
+        Provider::Local => local::parse(status, &body),
         Provider::Xai => openrouter::parse_as(xai::WHO, status, &body),
     }
 }

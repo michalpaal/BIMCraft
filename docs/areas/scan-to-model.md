@@ -592,20 +592,35 @@ Two routes:
 
 ### What the models made of it (December 2026)
 
-The same task on the Zichy attic (one storey under a sloping roof round a courtyard, 52 proposals): find the level, run
-`scan_walls`, look at a plan and a section, and sort the proposals.
+The task: look at a storey's plan with `walls: true`, then each quarter of it with `box`, and a section across it, and sort every
+proposal into real, not and unsure, naming any wall none lies on. Scored against a reference sorted by hand from zoomed plans, on
+the proposals it is clear about (the Zichy palace's ground floor, 45 of 81, and its attic, 41 of 48; the rest are thick joints,
+vaults' edges or a face proposed twice, which a person can't tell from the picture either). The runner and the scorer are kept out
+of the repository.
 
-- **A local model** (`qwen3-vl:8b` in Ollama on a 24 GB card, the context raised to 64k): drives the tools without a mistake once the
-  tool calls are simple (`walls: true`), at no cost, in two to three minutes; but its judgement only repeats the finder's reasons,
-  and with Ollama's default 8k context it forgets the task. Good for working on the flow, not for the judgement. `qwen3-vl:30b`
-  fits the card only tightly; `qwen2.5vl` takes no tools.
-- **Claude Haiku 5.5**: the same calls in 28 s for half a US cent, and a judgement of its own from the picture: which proposals lie
-  on dense black lines, which among furniture, which are thin double lines with no wall. It took the roof's coloured strips for
-  outer walls the finder missed, which the legend now names as a slope.
+| Model | Ground floor | Attic | Said real of a non-wall | Tool errors | Cost a storey |
+|---|---|---|---|---|---|
+| Claude Haiku 5.5 | 89–91% | 93–98% | none | none | about 2 US cents |
+| Claude Sonnet 5.5 | | 95% | none | none | about 1.3 US dollars |
+| `qwen3-vl:8b`, local | | 10% | none | one | nothing |
 
-The lessons are in the tool: a model copies a long list badly (`walls: true` instead), a small one asks for `look` through `execute`
-(taken as `look`), a result too long loses its biggest member first (so `scan_walls`' walls survive and its list of what it dropped
-goes), an elevation given for a level gets the levels by id back, and a picture of nothing says so.
+Haiku also ran clean on the palace's other three storeys, on a small modern house (Radošiná: 55 proposals, 3 left unsure) and on
+a school whose walls the project mostly held (Bánovce: two proposals, and a wall outside the model it named as missed). Sonnet
+also named ten stretches of outer wall the finder left out, all real. The local model, with Ollama on a 24 GB card and its context
+raised to 64k, drives the tools but calls nearly everything not a wall: good for working on the flow, not for the judgement.
+
+What moved the numbers, each now in the tool rather than in a prompt:
+
+- **The list with the picture.** A storey's hundred proposals made `scan_walls`' reply too long, and cut, the model sorted a fifth of
+  them from labels it could barely read; `scan_look` lists those its picture shows, and a quarter's box lists its own with their
+  reasons.
+- **Reading one-sided faces.** Haiku threw away outer walls seen from inside only (76% on the attic); the legend now says a
+  proposal on a black line at the building's edge is the outer wall, and furniture is short among blue and green (93–98%).
+- **A picture too big** (a dense part in a small box) is drawn smaller instead of refused, and a local model's tool call written
+  in its words is run.
+- Earlier: a model copies a long list badly (`walls: true` instead), a small one asks for `look` through `execute` (taken as
+  `look`), a result too long loses its biggest member first, an elevation given for a level gets the levels by id back, a picture
+  of nothing says so, and the roof's coloured strips are named as a slope.
 
 ## Tests
 

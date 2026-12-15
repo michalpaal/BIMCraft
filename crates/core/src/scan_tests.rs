@@ -528,6 +528,9 @@ fn scan_look_draws_the_scan_cut_through_a_storey_with_the_proposed_walls_and_a_g
     assert!(up["points"].as_u64().unwrap() > 0, "{up}");
     // The legend says how a sloping surface the band cuts looks, so it is not taken for walls.
     assert!(found["legend"].as_str().unwrap().contains("a sloping surface"), "{found}");
+    // And how to read a proposal seen from one side: on a black line at the building's edge it is the outer wall (a model judging
+    // from the picture threw these away until told).
+    assert!(found["legend"].as_str().unwrap().contains("seen from one side"), "{found}");
     // A level given by its elevation is refused with the levels by id, so an agent can pick one.
     let e = s.execute("scan_look", &json!({"cloud": id, "level": 0})).unwrap_err();
     assert!(e.contains(&format!("{level} (")) && e.contains("at 0 mm"), "{e}");

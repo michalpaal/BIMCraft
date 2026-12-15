@@ -253,3 +253,31 @@ fn a_picture_too_big_to_send_comes_back_smaller_and_says_so() {
     // One no size fits is refused as before.
     assert!(tools::look_capped(&mut s, &args, Access::Edit, 10).is_err());
 }
+
+#[test]
+fn a_local_model_that_writes_its_tool_call_as_text_has_it_run() {
+    // Qwen through Ollama sometimes writes the call in its words, the reasoning or the answer, and sends no `tool_calls`.
+    for (content, reasoning) in [
+        ("", "{\"name\": \"look\", \"arguments\": {\"cloud\": 7, \"level\": 8, \"walls\": true}}\n</tool_call>"),
+        (
+            "I'll look first.\n<tool_call>\n{\"name\": \"look\", \"arguments\": {\"cloud\": 7, \"level\": 8, \"walls\": true}}\n</tool_call>",
+            "",
+        ),
+    ] {
+        let body =
+            json!({"choices": [{"message": {"role": "assistant", "content": content, "reasoning": reasoning}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+            .to_string();
+        let r = crate::local::parse(200, &body).unwrap();
+        assert_eq!(r.calls.len(), 1, "{content:?} {reasoning:?}");
+        assert_eq!((r.calls[0].name.as_str(), &r.calls[0].args), ("look", &json!({"cloud": 7, "level": 8, "walls": true})));
+        // The message goes back with the call in it, so the tool's result answers a call the server knows.
+        assert_eq!(r.raw["tool_calls"][0]["id"].as_str(), Some(r.calls[0].id.as_str()), "{}", r.raw);
+        assert_eq!(r.raw["tool_calls"][0]["function"]["name"], "look");
+    }
+    // A tool it doesn't have, or words that only mention one, are words.
+    for content in ["{\"name\": \"rm\", \"arguments\": {}}", "the look tool takes a name and arguments"] {
+        let body = json!({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]}).to_string();
+        assert!(crate::local::parse(200, &body).unwrap().calls.is_empty(), "{content}");
+    }
+}

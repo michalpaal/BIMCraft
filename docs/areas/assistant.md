@@ -145,7 +145,9 @@ that says the status and the message, and what to check for a 401, 403 or 429.
   is the server's address (`http://localhost:11434`), refused unless it is on loopback, and its ids may carry a `:tag`
   (`qwen3-vl:8b`, `model_ok_for`). The server must give the model the context it needs: Ollama's default is short and cuts the
   conversation's start without a word, so set `OLLAMA_CONTEXT_LENGTH` (32768 or more) for Scan to Model. The model must take both
-  tools and images (Ollama's `/api/show` lists `tools` and `vision`): `qwen2.5vl` takes no tools.
+  tools and images (Ollama's `/api/show` lists `tools` and `vision`): `qwen2.5vl` takes no tools. A small model may write its
+  call in its words (`{"name": "look", "arguments": {…}}`, in `<tool_call>` tags or not) and send no `tool_calls`: one that names
+  a tool the assistant has is run as a call, put back into the message so its result answers it (`local::parse`).
 
 ## A picture of a scan: `look`
 

@@ -96,7 +96,8 @@ pub fn legend(view: &View, colour: Colour) -> String {
          distance along the cut from its start along the top, the height (elevation) down the left."
     } else {
         "Magenta: proposed walls, their axis and outline, labelled #key and how sure the finder is (fainter when less \
-         sure). Tan, filled: walls the model has. Pale blue lines: a grid labelled in mm, x along the top and y down the \
+         sure). One on a black line is on a wall's face: seen from one side (faces 1) at the building's edge, it is the outer \
+         wall, its thickness a guess; one short among blue and green clutter inside a room is furniture or shelves. Tan, filled: walls the model has. Pale blue lines: a grid labelled in mm, x along the top and y down the \
          left; north is up."
     };
     format!("{points} {rest}")
