@@ -548,7 +548,8 @@ Insert > Scan to Model (`crates/ui-egui/src/scan.rs`) is a window beside the vie
   (with Modify) or in the 3D view (on its box's top or a side, the nearest) makes its row the current one and scrolls the
   list to it; the scan or the model under it isn't selected.
 - **Delete the other levels**, a check box on the Storeys step, makes Create Levels replace the project's levels (but for
-  those something stands on, said after); either way the levels are numbered from the lowest up.
+  those something stands on, said after); either way the levels are numbered from the lowest up. A storey found where a level
+  stands already comes kept, so the level stays; dropped, it goes with the others.
 - **Create N Levels / Create N Walls** (or **Walls and Columns**, when a column was kept) **/ Create N Roofs** builds what was kept with one `scan_accept`, one undo step, without reading the scan again.
   Walls are as tall as the storey's ceiling over its floor, as `scan_walls` measured it.
 

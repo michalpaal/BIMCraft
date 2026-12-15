@@ -625,7 +625,8 @@ pub(crate) fn storey_rows(r: &Value) -> Vec<StoreyRow> {
             confidence: f(s, "confidence"),
             reasons: reasons(s),
             level: s.get("level").and_then(Value::as_u64),
-            choice: if s.get("level").and_then(Value::as_u64).is_some() { Choice::Made } else { Choice::Open },
+            // Where a level stands already it is kept, so Delete the other levels spares it; the user may drop it still.
+            choice: if s.get("level").and_then(Value::as_u64).is_some() { Choice::Accept } else { Choice::Open },
         })
         .collect()
 }

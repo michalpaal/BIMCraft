@@ -428,8 +428,7 @@ fn scan_to_model_checks_the_model_against_the_scan_lists_a_wall_built_off_it_and
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "9 Check");
-    press(&mut h, "Check Against the Scan");
-    wait(&mut h);
+    start(&mut h, "Check Against the Scan");
     let d = h.state().scan_to_model.as_ref().unwrap();
     let c = d.check.as_ref().unwrap_or_else(|| panic!("{:?}", d.message));
     assert!(!c.sample.is_empty() && c.coverage > 0.2 && c.coverage < 1.0, "{:?} {}", c.bands, c.coverage);
@@ -858,4 +857,29 @@ fn check_with_the_assistant_asks_it_of_the_walls_found_shows_its_verdict_by_each
         [choice(keys[0]), choice(keys[1]), choice(keys[2]), choice(keys[3])],
         [Choice::Accept, Choice::Accept, Choice::Accept, Choice::Open]
     );
+}
+
+#[test]
+fn a_storey_found_where_a_level_stands_is_kept_and_delete_the_other_levels_spares_it_unless_dropped() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    h.state_mut().session.execute("level", &json!({"elevation": 3000})).unwrap();
+    h.run();
+    let levels = |h: &Harness<BimApp>| h.state().session.model.levels().into_iter().map(|(_, l)| l.elevation.round()).collect::<Vec<_>>();
+    let floor = h.state().session.model.levels().into_iter().find(|(_, l)| l.elevation.abs() < 1.0).map(|(id, _)| id).unwrap();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    start(&mut h, "Find Storeys");
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.storeys.len(), 1, "{:?}", d.storeys);
+    // The level at the floor stands already: the row keeps it, and the user may still drop it.
+    assert_eq!((d.storeys[0].level, d.storeys[0].choice), (Some(floor), Choice::Accept), "{:?}", d.storeys);
+    h.get_by_label("Delete the other levels (those nothing stands on)").click();
+    h.run();
+    press(&mut h, "Create 1 Levels");
+    // The level at 3000 nothing stands on went; the one the scan's floor found stayed, the same level.
+    assert_eq!(levels(&h), vec![0.0], "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+    assert!(h.state().session.model.elements.get(floor).is_some());
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    assert_eq!(d.storeys[0].choice, Choice::Made);
 }
