@@ -2397,9 +2397,12 @@ fn roof_at(d: &ScanToModel, at: egui::Pos2, reach: f32, screen: &dyn Fn([f64; 3]
 }
 
 /// A proposal's outline on the plan: a round column as sixteen sides round its middle, anything else as its rectangle.
+/// A body of a proposal in 3D: its outline at its foot and at its head.
+pub(crate) type Body = (Vec<[f64; 3]>, Vec<[f64; 3]>);
+
 /// A wall proposal's bodies in 3D, each its outline at its foot and at its head: an upright one from `bottom` to `top`; a
 /// slanted one behind its inner face's line, upright to its bend and leaning on into the room (to its right) up to its top.
-pub(crate) fn bodies(w: &WallRow, bottom: f64, top: f64) -> Vec<(Vec<[f64; 3]>, Vec<[f64; 3]>)> {
+pub(crate) fn bodies(w: &WallRow, bottom: f64, top: f64) -> Vec<Body> {
     let at = |ring: &[[f64; 2]], z: f64, shift: [f64; 2]| ring.iter().map(|q| [q[0] + shift[0], q[1] + shift[1], z]).collect::<Vec<_>>();
     let Some((foot, head)) = w.rise.filter(|_| w.slant != 0.0 && w.column.is_none()) else {
         let plan = outline(w);
@@ -2407,7 +2410,7 @@ pub(crate) fn bodies(w: &WallRow, bottom: f64, top: f64) -> Vec<(Vec<[f64; 3]>, 
     };
     let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
     let l = dx.hypot(dy);
-    if !(l > 0.0) {
+    if l.is_nan() || l <= 0.0 {
         return Vec::new();
     }
     let left = [-dy / l * w.thickness, dx / l * w.thickness];
