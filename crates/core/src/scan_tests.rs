@@ -1952,18 +1952,23 @@ fn scan_walls_finds_the_walls_of_two_wings_turned_13_degrees_to_each_other() {
 /// each at 45° to a flat ceiling at 2600 between y 1400 and 4600, the gables upright on x 0 and 10000. Over the ceiling the
 /// roof's underside, 300 behind each lining, runs on up to a ridge at 4800: the roof, never a wall.
 fn attic_room() -> Vec<Face> {
+    attic_room_at(0.0)
+}
+
+/// [`attic_room`] with its floor `dz` mm over the level's.
+fn attic_room_at(dz: f64) -> Vec<Face> {
     vec![
-        level(0.0, 0.0, 10_000.0, 6000.0, 0.0),
-        wall(0.0, 0.0, 10_000.0, 0.0, 0.0, 1200.0),
-        wall(0.0, 6000.0, 10_000.0, 6000.0, 0.0, 1200.0),
-        face([0.0, 0.0, 1200.0], [10_000.0, 0.0, 0.0], [0.0, 1400.0, 1400.0]),
-        face([0.0, 6000.0, 1200.0], [10_000.0, 0.0, 0.0], [0.0, -1400.0, 1400.0]),
-        level(0.0, 1400.0, 10_000.0, 4600.0, 2600.0),
-        wall(0.0, 0.0, 0.0, 6000.0, 0.0, 2600.0),
-        wall(10_000.0, 0.0, 10_000.0, 6000.0, 0.0, 2600.0),
+        level(0.0, 0.0, 10_000.0, 6000.0, dz),
+        wall(0.0, 0.0, 10_000.0, 0.0, dz, dz + 1200.0),
+        wall(0.0, 6000.0, 10_000.0, 6000.0, dz, dz + 1200.0),
+        face([0.0, 0.0, dz + 1200.0], [10_000.0, 0.0, 0.0], [0.0, 1400.0, 1400.0]),
+        face([0.0, 6000.0, dz + 1200.0], [10_000.0, 0.0, 0.0], [0.0, -1400.0, 1400.0]),
+        level(0.0, 1400.0, 10_000.0, 4600.0, dz + 2600.0),
+        wall(0.0, 0.0, 0.0, 6000.0, dz, dz + 2600.0),
+        wall(10_000.0, 0.0, 10_000.0, 6000.0, dz, dz + 2600.0),
         // The roof over the ceiling: from 2900 up to the ridge on y 3000.
-        face([0.0, 1276.0, 2900.0], [10_000.0, 0.0, 0.0], [0.0, 1724.0, 1724.0]),
-        face([0.0, 4724.0, 2900.0], [10_000.0, 0.0, 0.0], [0.0, -1724.0, 1724.0]),
+        face([0.0, 1276.0, dz + 2900.0], [10_000.0, 0.0, 0.0], [0.0, 1724.0, 1724.0]),
+        face([0.0, 4724.0, dz + 2900.0], [10_000.0, 0.0, 0.0], [0.0, -1724.0, 1724.0]),
     ]
 }
 
@@ -2011,4 +2016,90 @@ fn scan_walls_proposes_an_attic_s_slanted_lining_as_a_slanted_wall_but_not_the_r
         }
     }
     assert_eq!((upright, leaning), (2, 2));
+}
+
+#[test]
+fn scan_fit_lays_a_line_drawn_roughly_along_a_wall_on_the_scan_s_faces_and_finds_none_where_none_stands() {
+    let mut s = Session::new();
+    let (id, _) = scanned(&mut s, "scan_fit", 20.0, false);
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    // The partition on x 6000, 150 thick, drawn 120 off it and short of its ends, a little askew.
+    let r = run(&mut s, "scan_fit", json!({"cloud": id, "level": ground, "from": [6120, 600], "to": [6080, 7200]}));
+    let w = &r["wall"];
+    let x = |p: &Value| p[0].as_f64().unwrap();
+    assert!((x(&w["from"]) - 6000.0).abs() <= 25.0 && (x(&w["to"]) - 6000.0).abs() <= 25.0, "{r}");
+    assert!((w["thickness"].as_f64().unwrap() - 150.0).abs() <= 25.0 && w["faces"] == json!(2), "{r}");
+    // Along the scan's faces from end to end, not where the line was drawn.
+    let ys = [w["from"][1].as_f64().unwrap(), w["to"][1].as_f64().unwrap()];
+    assert!(ys.iter().cloned().fold(f64::MAX, f64::min) <= 300.0 && ys.iter().cloned().fold(0.0, f64::max) >= 7700.0, "{r}");
+    // In the middle of the room nothing stands.
+    let r = run(&mut s, "scan_fit", json!({"cloud": id, "level": ground, "from": [7500, 2000], "to": [9500, 2000]}));
+    assert!(r["wall"].is_null() && r["why"].as_str().is_some(), "{r}");
+    assert!(s.execute("scan_fit", &json!({"cloud": id, "level": ground, "from": [0, 0], "to": [0, 0]})).is_err());
+}
+
+#[test]
+fn scan_walls_lists_the_places_whose_faces_no_proposal_explains_for_a_closer_look() {
+    let mut s = Session::new();
+    // The flat, and a screen 900 long standing free on y 6000 from x 7000, seen from the south only: too short to propose.
+    let mut f = flat();
+    f.push(wall(7000.0, 6000.0, 7900.0, 6000.0, 0.0, 2600.0));
+    let pts = points(&f, 20.0);
+    let path = xyz("unexplained", "flat.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let places = r["unexplained"].as_array().unwrap_or_else(|| panic!("{r}"));
+    let holds = |b: &Value, x: f64, y: f64| {
+        let (lo, hi) = (&b["box"][0], &b["box"][1]);
+        lo[0].as_f64().unwrap() <= x && x <= hi[0].as_f64().unwrap() && lo[1].as_f64().unwrap() <= y && y <= hi[1].as_f64().unwrap()
+    };
+    assert!(places.iter().any(|b| holds(b, 7450.0, 6000.0)), "the screen: {places:#?}");
+    // The walls proposed explain their own faces: no place along the partition or the outer walls.
+    assert!(!places.iter().any(|b| holds(b, 6000.0, 6500.0) || holds(b, 5000.0, 30.0)), "{places:#?}");
+}
+
+#[test]
+fn a_slanted_lining_s_knee_wall_hidden_low_down_behind_a_cupboard_is_taken_down_to_the_floor() {
+    let mut s = Session::new();
+    let mut f = attic_room();
+    // A cupboard 900 high and 500 deep along nearly all the south knee wall, which the scan sees above it only.
+    if let Some(knee) = f.get_mut(1) {
+        knee.holes.push([300.0, 9700.0, 0.0, 900.0]);
+    }
+    f.push(wall(300.0, 500.0, 9700.0, 500.0, 0.0, 900.0));
+    f.push(level(300.0, 0.0, 9700.0, 500.0, 900.0));
+    let pts = points(&f, 25.0);
+    let path = xyz("knee_hidden", "attic.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let south: Vec<&Value> = r["walls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["slant"].as_f64().is_some_and(|a| a != 0.0) && w["from"][1].as_f64().is_some_and(|y| y < 3000.0))
+        .collect();
+    assert_eq!(south.len(), 1, "{:#}", r["walls"]);
+    let w = south[0];
+    let z = |k: &str| w[k].as_f64().unwrap_or(f64::NAN);
+    assert!(z("bottom").abs() <= 80.0 && (z("bend") - 1200.0).abs() <= 80.0, "{w}");
+    assert!(w["reasons"].to_string().contains("hidden"), "{w}");
+}
+
+#[test]
+fn a_knee_wall_stands_on_its_room_s_floor_where_that_lies_higher_than_the_storey_s() {
+    let mut s = Session::new();
+    // A wing's attic, its floor 300 over the level's: the knee wall stands on it, not under it.
+    let pts = points(&attic_room_at(300.0), 25.0);
+    let path = xyz("knee_raised", "attic.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let slanted: Vec<&Value> = r["walls"].as_array().unwrap().iter().filter(|w| w["slant"].as_f64().is_some_and(|a| a != 0.0)).collect();
+    assert_eq!(slanted.len(), 2, "{:#}", r["walls"]);
+    for w in slanted {
+        let z = |k: &str| w[k].as_f64().unwrap_or(f64::NAN);
+        assert!((z("bottom") - 300.0).abs() <= 60.0 && (z("bend") - 1500.0).abs() <= 80.0, "{w}");
+    }
 }

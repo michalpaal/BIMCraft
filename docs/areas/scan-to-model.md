@@ -86,11 +86,25 @@ Everything is a command, so the desktop, scripts, MCP agents and the assistant a
       its height. The roof's own underside, cut short by its rafters or a brace, meets none, and goes.
     - Its knee wall: the upright points on its foot's line (within 80 mm, facing along its normal), unbroken from its foot
       down (but a step's gap) to 300 mm at least, down to the floor when they reach within 200 mm of it. Then it `bend`s at
-      its foot.
+      its foot. The floor is the room's in front of it: the lowest height of level points within a metre in front holding
+      30% of the most any height holds, as a wing's attic stands a step over the storey's floor. Where, under what was seen
+      of the knee wall, something stands in front of it all the way down (a cupboard, stored boards: upright points facing
+      the room within a metre), the knee wall was hidden, not missing, and goes down to the floor, saying so.
     - Proposed seen from one side, its thickness a guess, its `from` and `to` its inner face's line, the room on its right,
       with `slant` (degrees, leaning in: negative), `bottom`, `bend` and `top` (elevations). `scan_accept` builds the knee
       wall upright from `bottom` to `bend` and a slanted wall on it to `top` (Revit's Cross-Section Slanted), both on the
       inner face's line (`location: interior-finish`). Check with the Assistant looks at each across a section.
+  - **Where the finder fell short.** `scan_walls` lists as `unexplained` the places whose upright faces in the band no wall
+    or column it proposed explains (more than 150 mm from each): the points joined in 250 mm cells, a place 600 mm across and
+    40 points at least, one wider than 6 m in tiles of 5 m, each boxed 500 mm round, the twelve with most points. `scan_look`
+    lists those its picture reaches into. They are for a closer look, the assistant's (below).
+  - **A wall laid along a line** (`scan_fit`, `scan_model/fitted.rs`): where a person or the assistant saw a wall the finder
+    missed, a line drawn roughly along it is laid on the scan. The upright points within 2 m of it in the band are read; the
+    faces turned within 20° of it, within 700 mm across, are found as the finder finds them, and the pair nearest the line
+    with nothing between (40 to 1200 mm apart) is the wall, else the face nearest it with the wall behind it. Clutter's
+    normals pull the direction off: it is turned to the normals on the face picked, and picked again. A face's pieces on its
+    line, broken by pipes in front, are joined across breaks up to 1.5 m. Its ends are the faces', not the line's. It
+    proposes; `scan_accept` builds.
   - **Seen from one side.** A face left alone is a wall seen from one side, its body behind the face, away from the room
     it was scanned from. Which side that is, in order:
     - a parallel face 40–700 mm away, beside it for 300 mm at least with nothing between, is its other face, seen along
@@ -612,6 +626,11 @@ Two routes:
    rows it called walls and drops those it called none; the unsure, and what the user decided, stay. The model never builds:
    the user still presses Create. Not in a Co-Work session.
 
+   The prompt sends the model to the `unexplained` places too, eight at most, with their boxes and a section when the plan
+   can't tell, to name the walls no proposal lies on as lines read off the picture's grid. The window lays each on the scan
+   (`scan_fit`) and adds what it finds as a row of its own, open, *AI: wall*, its reasons saying the assistant proposed it:
+   the model finds where, the scan says exactly where, the user decides.
+
 ### What the models made of it (December 2026)
 
 The task: look at a storey's plan with `walls: true`, then each quarter of it with `box`, and a section across it, and sort every
@@ -632,6 +651,11 @@ a school whose walls the project mostly held (Bánovce: two proposals, and a wal
 those it could tell, two left unsure, none wrong, in a minute and a half. Sonnet
 also named ten stretches of outer wall the finder left out, all real. The local model, with Ollama on a 24 GB card and its context
 raised to 64k, drives the tools but calls nearly everything not a wall: good for working on the flow, not for the judgement.
+
+With the `unexplained` places (the attic's dense scan, 73 proposals of which 15 slanted): Haiku looked at five of them closely
+and named four walls missed, all real faces on the plans: `scan_fit` laid them as an 8.8 m outer wall at 17° (both faces, rms
+5 mm), a 7.5 m partition along a corridor, and two outer walls seen from inside, one 3.2 m behind pipes. It sorted the
+proposals 91% right, none called real wrongly, for about 5 US cents.
 
 What moved the numbers, each now in the tool rather than in a prompt:
 

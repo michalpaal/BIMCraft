@@ -41,6 +41,8 @@ const KNEE_TURN: f64 = 15.0;
 const KNEE_BIN: f64 = 100.0;
 const KNEE_SHARE: f64 = 0.2;
 const KNEE_LEAST: f64 = 300.0;
+/// How far in front of a knee wall, mm, what hides it may stand.
+const HIDDEN_BY: f64 = 1000.0;
 /// The most points a plane is fitted to: a sample of more.
 const FIT_MOST: usize = 50_000;
 
@@ -115,7 +117,7 @@ pub(crate) fn slanted(
     let mut found = Vec::new();
     for piece in regions(&sloping) {
         if let Some(mut w) = describe(&sloping, &piece, &level, top, min_length.max(LENGTH)) {
-            knee(&mut w, &upright, base);
+            knee(&mut w, &upright, &level, base);
             found.push(w);
         }
     }
@@ -178,7 +180,7 @@ fn regions(points: &[Sloping]) -> Vec<Vec<usize>> {
 
 /// A slanted wall's knee: the upright face under its foot, on its line, scanned up to its foot from as low as it runs on
 /// unbroken (but a step's gap): found, the wall stands upright from there and bends at its foot.
-fn knee(w: &mut WallFound, upright: &[Sloping], base: f64) {
+fn knee(w: &mut WallFound, upright: &[Sloping], level: &[[f64; 3]], base: f64) {
     let Some((foot, top)) = w.rise else { return };
     let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
     let length = dx.hypot(dy);
@@ -188,23 +190,30 @@ fn knee(w: &mut WallFound, upright: &[Sloping], base: f64) {
     let u = [dx / length, dy / length];
     // Into the room: to the right of the line.
     let h = [u[1], -u[0]];
+    // The floor it stands on: the room's in front of it, which may lie higher than the storey's (a wing's, a step up).
+    let base = local_floor(w.from, u, h, length, level, base, foot - KNEE_LEAST);
     let cos = KNEE_TURN.to_radians().cos();
     let bins = ((foot - base).max(0.0) / KNEE_BIN).ceil() as usize;
     if bins == 0 {
         return;
     }
-    let mut count = vec![0_usize; bins];
+    // Its face's points by height, and those of what stands in front of it, facing the room as it does (a cupboard's).
+    let (mut count, mut front) = (vec![0_usize; bins], vec![0_usize; bins]);
     for p in upright {
         let r = [p.at[0] - w.from[0], p.at[1] - w.from[1]];
         let (t, off) = (r[0] * u[0] + r[1] * u[1], r[0] * h[0] + r[1] * h[1]);
-        if !(0.0..=length).contains(&t) || off.abs() > KNEE_OFF || p.at[2] < base - KNEE_BIN || p.at[2] > foot {
+        if !(0.0..=length).contains(&t) || off < -KNEE_OFF || off > HIDDEN_BY || p.at[2] < base - KNEE_BIN || p.at[2] > foot {
             continue;
         }
         if (p.normal[0] * h[0] + p.normal[1] * h[1]).abs() < cos {
             continue;
         }
         let k = (((p.at[2] - base) / KNEE_BIN).floor().max(0.0) as usize).min(bins - 1);
-        count[k] += 1;
+        if off <= KNEE_OFF {
+            count[k] += 1;
+        } else {
+            front[k] += 1;
+        }
     }
     // A bin is filled when its points run along a share of the wall at least.
     let least = ((length / SPACING) * KNEE_SHARE).max(3.0) as usize;
@@ -224,12 +233,59 @@ fn knee(w: &mut WallFound, upright: &[Sloping], base: f64) {
         let from = base + low as f64 * KNEE_BIN;
         // Down to the floor when it reached it but for the corner, where the points' normals turn.
         let from = if from - base <= 2.0 * KNEE_BIN { base } else { from };
+        // Or when, under what was seen of it, something stood in front of it all the way down: it was hidden, not missing.
+        let hidden = from > base && {
+            let (mut k, mut gap) = (low, 0);
+            // Two bins' gap at most: where the cupboard's top meets the wall, the points' normals turn.
+            while k > 2 && gap <= 2 {
+                k -= 1;
+                gap = if count[k] >= least || front[k] >= least { 0 } else { gap + 1 };
+            }
+            k <= 2 && gap <= 2
+        };
+        let from = if hidden { base } else { from };
         if foot - from >= KNEE_LEAST {
             w.bend = Some(foot);
             w.rise = Some((from, top));
             w.reasons.push("upright from its foot to where it bends, then slanted");
+            if hidden {
+                w.reasons.push("its knee wall hidden low down behind what stands in front of it: taken down to the floor");
+            }
         }
     }
+}
+
+/// How much of the most level points' height a lower one must hold to be the floor, a share; its bins, mm.
+const FLOOR_SHARE: f64 = 0.3;
+const FLOOR_BIN: f64 = 50.0;
+
+/// The floor in front of a knee wall from `from` along `u` for `length`, `h` into the room: the lowest height of `level`
+/// points there from `base` (the storey's floor) up to `below` holding a share [`FLOOR_SHARE`] of the most any holds;
+/// `base` where none is.
+fn local_floor(from: [f64; 2], u: [f64; 2], h: [f64; 2], length: f64, level: &[[f64; 3]], base: f64, below: f64) -> f64 {
+    let bins = ((below - base + KNEE_BIN) / FLOOR_BIN).ceil();
+    if bins.is_nan() || bins < 1.0 {
+        return base;
+    }
+    let mut count = vec![0_usize; (bins as usize).min(1000)];
+    for p in level {
+        let r = [p[0] - from[0], p[1] - from[1]];
+        let (t, off) = (r[0] * u[0] + r[1] * u[1], r[0] * h[0] + r[1] * h[1]);
+        if !(0.0..=length).contains(&t) || !(KNEE_OFF..=HIDDEN_BY).contains(&off) || p[2] < base - KNEE_BIN || p[2] > below {
+            continue;
+        }
+        if let Some(c) = count.get_mut(((p[2] - (base - KNEE_BIN)) / FLOOR_BIN) as usize) {
+            *c += 1;
+        }
+    }
+    let most = count.iter().copied().max().unwrap_or(0);
+    if most < 10 {
+        return base;
+    }
+    let Some(k) = count.iter().position(|&c| c as f64 >= most as f64 * FLOOR_SHARE) else { return base };
+    // Its points' bin's middle; within a bin of the storey's floor, that.
+    let z = base - KNEE_BIN + (k as f64 + 0.5) * FLOOR_BIN;
+    if (z - base).abs() <= FLOOR_BIN { base } else { z }
 }
 
 /// The value at share `q` (0 to 1) of `v`, sorted.

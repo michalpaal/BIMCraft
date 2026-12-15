@@ -11,6 +11,7 @@ use crate::progress::Progress;
 pub mod ceilings;
 pub mod deviation;
 pub mod existing;
+pub mod fitted;
 pub mod floors;
 pub mod look;
 pub mod openings;
@@ -616,6 +617,9 @@ pub struct Walls {
     pub band: (f64, f64),
     pub directions: Vec<f64>,
     pub points: usize,
+    /// The places whose upright faces in the band no wall or column proposed explains: each a box (the model's plan, mm) and
+    /// the points in it, most first. Where the finder fell short, for a closer look (the assistant's).
+    pub unexplained: Vec<([f64; 2], [f64; 2], usize)>,
 }
 
 /// A point of a wall's face seen from above: where it is in the model's plan and its normal's direction, degrees from 0 to 180.
@@ -638,9 +642,30 @@ fn uprights(
     spacing: f64,
     progress: Option<&Progress>,
 ) -> Result<(Vec<Upright>, Vec<[f64; 2]>), String> {
+    uprights_in(model, pc, z, spacing, None, progress)
+}
+
+/// As [`uprights`], only within the model's plan box `within` when given.
+fn uprights_in(
+    model: &Model,
+    pc: &PointCloud,
+    z: (f64, f64),
+    spacing: f64,
+    within: Option<([f64; 2], [f64; 2])>,
+    progress: Option<&Progress>,
+) -> Result<(Vec<Upright>, Vec<[f64; 2]>), String> {
     let cloud = model.clouds.get(&pc.cloud).ok_or_else(|| format!("the project holds no scan {}", pc.cloud))?;
     let lift = model.elevation(pc.level) + pc.offset;
-    let (lo, hi) = cloud.bounds();
+    let (mut lo, mut hi) = cloud.bounds();
+    if let Some((a, b)) = within {
+        let (l, h) = local_box(model, pc, [a[0], a[1], z.0], [b[0], b[1], z.1]);
+        for k in 0..2 {
+            (lo[k], hi[k]) = (lo[k].max(l[k]), hi[k].min(h[k]));
+        }
+        if lo[0] > hi[0] || lo[1] > hi[1] {
+            return Ok((Vec::new(), Vec::new()));
+        }
+    }
     let (z0, z1) = ((z.0 - lift).max(lo[2]), (z.1 - lift).min(hi[2]));
     if z0 >= z1 {
         return Ok((Vec::new(), Vec::new()));
@@ -1678,6 +1703,13 @@ fn join(walls: &mut [Making]) {
 /// The walls of the storey on the level at `base` (the model's height) in the scan `pc` places: the faces standing in `band`
 /// (mm over the level; by default from over the doors to under the ceiling the scan shows), read `spacing` mm apart, paired
 /// into walls `min_length` long at least, their ends joined.
+/// The top of the storey whose floor is at `base` (an elevation): its ceiling as `scan_levels` sees it, or a storey's height
+/// over its floor where none was seen.
+pub fn storey_top(model: &Model, pc: &PointCloud, base: f64, progress: Option<&Progress>) -> Result<f64, String> {
+    let storeys = levels(model, pc, SPACING, 10.0, progress)?.storeys;
+    Ok(storeys.iter().find(|s| (s.elevation - base).abs() <= 300.0).and_then(|s| s.ceiling).unwrap_or(base + HEIGHT))
+}
+
 pub fn walls(
     model: &Model,
     pc: &PointCloud,
@@ -1920,6 +1952,7 @@ pub fn walls(
             stop_at(w, c);
         }
     }
+    let unexplained = unexplained(&up, &out, &columns);
     // The slanted walls: an attic's lining, which the band, looking for upright faces, passes by.
     out.extend(slanted::slanted(model, pc, base, top, min_length, progress)?);
     Ok(Walls {
@@ -1932,5 +1965,90 @@ pub fn walls(
         band: (base + band.0, base + band.1),
         directions: dirs,
         points: all.len(),
+        unexplained,
     })
+}
+
+/// How near a wall's face, or a column, an upright point is explained by it, mm (past its face, and its ends).
+const EXPLAINED: f64 = 150.0;
+/// The cells unexplained points are joined in, mm; a place's least extent, mm, and its least points; the most places listed;
+/// how far past its points a place's box reaches, mm.
+const PLACE_CELL: f64 = 250.0;
+const PLACE_LEAST: f64 = 600.0;
+const PLACE_POINTS: usize = 40;
+const PLACES: usize = 12;
+const PLACE_PAD: f64 = 500.0;
+/// A place wider than this, mm, is split in tiles this wide.
+const PLACE_MOST: f64 = 6000.0;
+const PLACE_TILE: f64 = 5000.0;
+
+/// The places whose upright points no wall in `walls` nor column in `columns` explains ([`Walls::unexplained`]).
+fn unexplained(up: &[Upright], walls: &[WallFound], columns: &[ColumnFound]) -> Vec<([f64; 2], [f64; 2], usize)> {
+    let near_wall = |p: [f64; 2], w: &WallFound| {
+        let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
+        let l = dx.hypot(dy);
+        if l <= 0.0 {
+            return false;
+        }
+        let (u, n) = ([dx / l, dy / l], [-dy / l, dx / l]);
+        let r = [p[0] - w.from[0], p[1] - w.from[1]];
+        let (t, o) = (dot(r, u), dot(r, n).abs());
+        t >= -EXPLAINED && t <= l + EXPLAINED && o <= w.thickness / 2.0 + EXPLAINED
+    };
+    let near_column = |p: [f64; 2], k: &ColumnFound| (p[0] - k.at[0]).hypot(p[1] - k.at[1]) <= k.width.max(k.depth) + EXPLAINED;
+    let mut cells: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+    for u in up {
+        if walls.iter().any(|w| near_wall(u.at, w)) || columns.iter().any(|k| near_column(u.at, k)) {
+            continue;
+        }
+        cells.entry(((u.at[0] / PLACE_CELL).floor() as i64, (u.at[1] / PLACE_CELL).floor() as i64)).or_default().push(u.at);
+    }
+    let mut keys: Vec<(i64, i64)> = cells.keys().copied().collect();
+    keys.sort_unstable();
+    let mut seen: HashSet<(i64, i64)> = HashSet::new();
+    let mut places = Vec::new();
+    for start in keys {
+        if !seen.insert(start) {
+            continue;
+        }
+        let (mut stack, mut members) = (vec![start], Vec::new());
+        while let Some(k) = stack.pop() {
+            members.extend(cells.get(&k).into_iter().flatten().copied());
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let m = (k.0 + dx, k.1 + dy);
+                    if cells.contains_key(&m) && seen.insert(m) {
+                        stack.push(m);
+                    }
+                }
+            }
+        }
+        // A large one, a loft's clutter run together, in tiles a picture can show closely.
+        let bounds = |ps: &[[f64; 2]]| {
+            ps.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+                ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
+            })
+        };
+        let (lo, hi) = bounds(&members);
+        let parts: Vec<Vec<[f64; 2]>> = if (hi[0] - lo[0]).max(hi[1] - lo[1]) <= PLACE_MOST {
+            vec![members]
+        } else {
+            let mut tiles: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+            for p in members {
+                tiles.entry(((p[0] / PLACE_TILE).floor() as i64, (p[1] / PLACE_TILE).floor() as i64)).or_default().push(p);
+            }
+            let mut keys: Vec<(i64, i64)> = tiles.keys().copied().collect();
+            keys.sort_unstable();
+            keys.into_iter().filter_map(|k| tiles.remove(&k)).collect()
+        };
+        for part in parts {
+            let (lo, hi) = bounds(&part);
+            if part.len() >= PLACE_POINTS && (hi[0] - lo[0]).max(hi[1] - lo[1]) >= PLACE_LEAST {
+                places.push(([lo[0] - PLACE_PAD, lo[1] - PLACE_PAD], [hi[0] + PLACE_PAD, hi[1] + PLACE_PAD], part.len()));
+            }
+        }
+    }
+    places.sort_by_key(|p| std::cmp::Reverse(p.2));
+    places.truncate(PLACES);
+    places
 }

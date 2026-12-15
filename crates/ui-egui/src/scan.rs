@@ -1368,14 +1368,42 @@ impl BimApp {
             };
         }
         let count = |x: Verdict| d.walls.iter().filter(|w| w.ai == Some(x)).count().to_string();
+        let counts = [count(Verdict::Wall), count(Verdict::Not), count(Verdict::Unsure)];
         d.missed = v.missed;
+        let laid = self.scan_lay_missed(d, level);
         d.message = Some((
             tf(
-                "The assistant: {} walls, {} not walls, {} unsure, {} walls no proposal lies on.",
-                &[&count(Verdict::Wall), &count(Verdict::Not), &count(Verdict::Unsure), &d.missed.len().to_string()],
+                "The assistant: {} walls, {} not walls, {} unsure, {} walls no proposal lies on, {} of them laid on the scan.",
+                &[&counts[0], &counts[1], &counts[2], &d.missed.len().to_string(), &laid.to_string()],
             ),
             false,
         ));
+    }
+
+    /// Each wall the assistant says no proposal lies on, laid on the scan's faces along its line (`scan_fit`) and offered as
+    /// a row of its own, open: the assistant found it, the scan placed it, the user decides. How many were laid.
+    fn scan_lay_missed(&mut self, d: &mut ScanToModel, level: Id) -> usize {
+        let Some(cloud) = d.cloud else { return 0 };
+        let top = self.session.model.elevation(self.session.model.guid(level)) + d.height;
+        let mut key = d.walls.iter().map(|w| w.key).max().unwrap_or(0);
+        let mut laid = 0;
+        for [from, to] in d.missed.clone() {
+            let Ok(r) = self.exec("scan_fit", &json!({"cloud": cloud, "level": level, "from": from, "to": to, "top": top})) else {
+                continue;
+            };
+            if r["wall"].is_null() {
+                continue;
+            }
+            key += 1;
+            let mut w = r["wall"].clone();
+            w["key"] = json!(key);
+            let Some(mut row) = wall_rows(&json!({"walls": [w]})).pop() else { continue };
+            row.ai = Some(Verdict::Wall);
+            row.reasons.push(t("proposed by the assistant, where no proposal lay").to_string());
+            d.walls.push(row);
+            laid += 1;
+        }
+        laid
     }
 
     /// Insert > Scan to Model: a window beside the views.

@@ -35,7 +35,13 @@ pub fn walls_prompt(cloud: u64, level: u64, level_name: &str) -> String {
          it through its middle, from a metre behind its line to three metres into the room on its right, heights from the floor \
          to a metre over its top. It is a wall when the section shows that bent face with the roof behind it; it is not when it \
          is the roof's own underside, a brace or a rafter, or a stored board;\n\
-         4) sort every proposed wall by key, from what the pictures show where it lies and from its faces, thickness and \
+         4) the first reply lists `unexplained`: places where faces were scanned that no proposal explains, where the \
+         finder fell short (an odd corner, a thick old wall, a wall behind clutter). Look at each, eight at most, with its \
+         `box` and walls: true, and a section across what you see when the plan can't tell. A face along a wall's line, \
+         unbroken over a metre or more and standing on the floor, is a missed wall: give it in `missed`, its ends read off \
+         the picture's grid as closely as you can (the scan places it from there, within 700 mm); shelves, furniture, \
+         stored boards and a roof's timbers are not;\n\
+         5) sort every proposed wall by key, from what the pictures show where it lies and from its faces, thickness and \
          reasons, as the legend says. Use \"unsure\" only when the picture really can't tell.\n\
          End your reply with one JSON object, nothing after it:\n\
          {{\"real\": [keys of proposals that are walls], \"not\": [keys that are not walls], \"unsure\": [keys you cannot tell], \
@@ -87,6 +93,7 @@ mod tests {
         assert!(p.contains("element 100002") && p.contains("level 100003 (Level 3)"), "{p}");
         assert!(p.contains("{cloud: 100002, level: 100003, walls: true}") && p.contains("\"missed\""), "{p}");
         assert!(p.contains("`slant`") && p.contains("section across it"), "{p}");
+        assert!(p.contains("`unexplained`") && p.contains("`missed`"), "{p}");
     }
 
     #[test]

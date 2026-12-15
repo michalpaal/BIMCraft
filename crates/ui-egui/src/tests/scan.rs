@@ -919,3 +919,45 @@ fn a_slanted_wall_s_row_says_where_it_bends_and_how_it_leans_and_create_builds_i
     made.sort_by(|a, b| a.1.total_cmp(&b.1));
     assert_eq!(made, vec![(0.0, 0.0, 1200.0), (-45.0, 1200.0, 2600.0)], "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
 }
+
+#[test]
+fn a_wall_the_assistant_says_was_missed_is_laid_on_the_scan_and_offered_as_a_row_of_its_own() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "2 Walls");
+    start(&mut h, "Find Walls");
+    // The south wall, its axis on y -100, as if the finder had missed it.
+    let south = |w: &crate::scan::WallRow| (w.from[1] + w.to[1]) / 2.0 < 0.0 && (w.from[1] - w.to[1]).abs() < 100.0;
+    h.state_mut().scan_to_model.as_mut().unwrap().walls.retain(|w| !south(w));
+    let keys: Vec<u64> = h.state().scan_to_model.as_ref().unwrap().walls.iter().map(|w| w.key).collect();
+    assert_eq!(keys.len(), 3);
+    let verdict = format!(
+        "{{\"real\": {keys:?}, \"not\": [], \"unsure\": [], \"missed\": [{{\"from\": [500, -40], \"to\": [5500, -60]}}, {{\"from\": [1000, 2000], \"to\": [5000, 2000]}}]}}"
+    );
+    let net = std::sync::Arc::new(bimcraft_assistant::testing::Fake::default().reply(200, answer(&verdict)));
+    h.state_mut().assistant.attach(net.clone());
+    h.state_mut().assistant.env = |_| Some("sk-test-0123456789abcdef".into());
+    let provider = h.state().assistant.provider.key();
+    h.state_mut().assistant.agreed.insert(provider);
+    press(&mut h, "Check with the Assistant");
+    for _ in 0..300 {
+        let _ = h.try_run();
+        if h.state().scan_to_model.as_ref().unwrap().walls.len() > 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let d = h.state().scan_to_model.as_ref().unwrap();
+    // The wall it named, laid on the scan's faces: its axis between them, as thick, from corner to corner; the other line,
+    // across the empty room, found nothing and made no row.
+    assert_eq!(d.walls.len(), 4, "{:?} {:?}", d.walls, d.message);
+    let w = d.walls.iter().find(|w| !keys.contains(&w.key)).unwrap();
+    assert!(((w.from[1] + w.to[1]) / 2.0 + 100.0).abs() <= 25.0 && (w.thickness - 200.0).abs() <= 25.0, "{w:?}");
+    assert!((w.to[0] - w.from[0]).abs() >= 5800.0, "{w:?}");
+    assert_eq!((w.ai, w.choice), (Some(crate::scan::Verdict::Wall), Choice::Open));
+    assert!(w.reasons.iter().any(|r| r.contains("assistant")), "{w:?}");
+    assert!(d.message.as_ref().is_some_and(|m| m.0.contains("1 of them laid on the scan")), "{:?}", d.message);
+}

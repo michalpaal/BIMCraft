@@ -468,7 +468,8 @@ pub static ALL: &[Command] = &[
          filled tan, `walls` (proposals) drawn magenta with their keys and how sure each is, and a grid labelled in mm, north \
          up. A PNG as `pngBase64` (or written to `path`, a .png), with `box`, `band`, `mm_per_px` (a pixel at column i and row \
          j is x = box[0][0] + i·mm_per_px, y = box[1][1] − j·mm_per_px), `grid` and `legend`, what the colours mean; with `walls: true`, `walls` too: those the plan shows (key, from, \
-         to, thickness, faces, confidence, and reasons while they are 40 or fewer), so a `box` lists a crowded part's. Changes \
+         to, thickness, faces, confidence, and reasons while they are 40 or fewer), so a `box` lists a crowded part's, and \
+         `unexplained`, the places it reaches into whose faces no proposal explains (as scan_walls gives them). Changes \
          nothing",
         scan_look,
         Files::Conditional,
@@ -540,7 +541,10 @@ pub static ALL: &[Command] = &[
          [{id, off (mm, how far its centre line stands to the found wall's left), snap (off by more than 20 mm: scan_snap \
          would move it)}]. A slanted wall (an attic's lining under the roof, leaning in up to a ceiling that meets its top, \
          and the knee wall under it) comes with `slant` (degrees from upright, toward its exterior positive), `bottom`, `top` \
-         and, when it stands upright before it leans, `bend` (elevations, mm); `from` and `to` are then its inner face's line",
+         and, when it stands upright before it leans, `bend` (elevations, mm); `from` and `to` are then its inner face's line. \
+         `unexplained` lists the places whose upright faces in the band no wall or column proposed explains (more than 150 mm \
+         from them), each {box: [[x, y], [x, y]] (500 mm round them), points}, the most points first, twelve at most: where the \
+         finder fell short, to look at closer (scan_look with that `box`) and lay a wall with scan_fit",
         scan_walls,
     ),
     edit(
@@ -693,6 +697,19 @@ pub static ALL: &[Command] = &[
          changed}]; `apply` (true by default) moves them, all in one undo step, two snapped that meet at a corner ending \
          where their new lines cross",
         scan_snap,
+    ),
+    other(
+        "scan_fit",
+        ui_msg!("Fit Wall to Scan"),
+        "{cloud, level?, from: [x, y], to: [x, y], top?, spacing?} a wall laid on a scan (`cloud`, the point cloud's id) along a \
+         line drawn roughly for it on `level` (the lowest unless given): by the assistant, where it saw a wall scan_walls missed, \
+         or by hand. The faces standing within 700 mm of the line (its direction within 20°), in the band from 2150 over the \
+         level to 100 under `top` (an elevation, mm: the storey's ceiling, as scan_walls replies it; found when not given), \
+         read `spacing` mm apart (20; 5 to 100): the pair nearest the line with nothing scanned between them (40 to 1200 apart), \
+         else the face nearest it, the wall behind it away from the room, its thickness a guess. Its ends are the faces', not \
+         the line's. Replies `wall` {from, to, length, thickness, faces, points, rms, confidence, reasons}, as scan_walls \
+         proposes one, or null with `why`. It builds nothing: scan_accept does",
+        scan_fit,
     ),
     other(
         "scan_deviation",
@@ -12385,6 +12402,7 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
     };
     // What `walls: true` found, listed with the picture: those it shows.
     let mut found_walls: Vec<Value> = Vec::new();
+    let mut found_places: Vec<Value> = Vec::new();
     let marks = match p.get("walls") {
         v if absent(v) => Vec::new(),
         Some(Value::Bool(false)) => Vec::new(),
@@ -12402,6 +12420,7 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
             }
             let list = found["walls"].as_array().map_or(&[][..], Vec::as_slice);
             found_walls = list.to_vec();
+            found_places = found["unexplained"].as_array().cloned().unwrap_or_default();
             marks_of(list)?
         }
         Some(Value::Bool(true)) => return Err(bad(c, "`walls: true` draws scan_walls' proposals on a plan, not on a section")),
@@ -12462,6 +12481,16 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
             if !found_walls.is_empty() {
                 info["walls"] = json!(shown_walls(&found_walls, [picture.u.0, picture.v.0], [picture.u.1, picture.v.1]));
             }
+            // The places no proposal explains, which the picture reaches into: where to look closer.
+            let (lo, hi) = ([picture.u.0, picture.v.0], [picture.u.1, picture.v.1]);
+            let touches = |b: &Value| {
+                let v = |i: usize, k: usize| b["box"][i][k].as_f64().unwrap_or(f64::NAN);
+                v(0, 0) <= hi[0] && v(1, 0) >= lo[0] && v(0, 1) <= hi[1] && v(1, 1) >= lo[1]
+            };
+            let places: Vec<Value> = found_places.iter().filter(|b| touches(b)).cloned().collect();
+            if !places.is_empty() {
+                info["unexplained"] = json!(places);
+            }
         }
         look::View::Section { from, to, depth, levels, .. } => {
             info["section"] = json!({"from": [r(from[0]), r(from[1])], "to": [r(to[0]), r(to[1])], "depth": r(*depth)});
@@ -12471,6 +12500,62 @@ fn scan_look(s: &mut Session, p: &Value) -> R {
         }
     }
     png_reply(c, p, picture.png, info)
+}
+
+/// A wall laid on a scan along a line drawn for it (`scan_model::fitted`): proposed, never built.
+fn scan_fit(s: &mut Session, p: &Value) -> R {
+    let c = "scan_fit";
+    let id = element_id(c, &s.model, p.get("cloud").unwrap_or(&Value::Null))?;
+    let Some(Element::PointCloud(pc)) = s.model.elements.get(id).cloned() else {
+        return Err(bad(c, format!("{id} is no point cloud: `cloud` is the id of a placed scan")));
+    };
+    let level = level_param(c, &s.model, p, "level")?;
+    let level_id = s.model.elements.id(level).ok_or_else(|| bad(c, "no such level"))?;
+    let base = s.model.elevation(level);
+    let point = |k: &str| -> Result<[f64; 2], String> {
+        match p.get(k).and_then(Value::as_array).map(Vec::as_slice) {
+            Some([x, y]) => match (x.as_f64(), y.as_f64()) {
+                (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x.abs() <= MAX_COORD && y.abs() <= MAX_COORD => Ok([x, y]),
+                _ => Err(bad(c, format!("`{k}` is [x, y] mm, got {}", p[k]))),
+            },
+            _ => Err(bad(c, format!("`{k}` is [x, y] mm, got {}", p.get(k).unwrap_or(&Value::Null)))),
+        }
+    };
+    let (from, to) = (point("from")?, point("to")?);
+    let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+    if !(100.0..=200_000.0).contains(&length) {
+        return Err(bad(c, format!("the line from `from` to `to` is 100 mm to 200 m long, got {length:.0}")));
+    }
+    let spacing = within(c, p, "spacing", crate::scan_model::WALL_SPACING, 5.0, 100.0)?;
+    if let Some(cloud) = s.model.clouds.get(&pc.cloud) {
+        let _ = cloud.attach_in(s.path.as_deref(), s.index_dir.as_deref());
+    }
+    let top = match p.get("top") {
+        v if absent(v) => crate::scan_model::storey_top(&s.model, &pc, base, s.progress.as_deref()).map_err(|e| bad(c, e))?,
+        _ => {
+            let top = p["top"].as_f64().filter(|t| t.is_finite() && *t > base + 500.0 && *t <= base + 20_000.0);
+            top.ok_or_else(|| {
+                bad(c, format!("`top` is the storey's ceiling, an elevation 500 mm to 20 m over the level, got {}", p["top"]))
+            })?
+        }
+    };
+    let found =
+        crate::scan_model::fitted::fit(&s.model, &pc, base, top, (from, to), spacing, s.progress.as_deref()).map_err(|e| bad(c, e))?;
+    let round = |v: f64| v.round() + 0.0;
+    Ok(match found {
+        Ok(w) => json!({"cloud": id, "level": level_id, "top": round(top), "wall": {
+            "from": [round(w.from[0]), round(w.from[1])],
+            "to": [round(w.to[0]), round(w.to[1])],
+            "length": round((w.to[0] - w.from[0]).hypot(w.to[1] - w.from[1])),
+            "thickness": round(w.thickness),
+            "faces": w.faces,
+            "points": w.points,
+            "rms": (w.rms * 10.0).round() / 10.0,
+            "confidence": w.confidence,
+            "reasons": w.reasons,
+        }}),
+        Err(why) => json!({"cloud": id, "level": level_id, "top": round(top), "wall": null, "why": why}),
+    })
 }
 
 /// The walls a scan shows on a storey (`scan_model::walls`), proposed, or with `apply` built, each of a type as thick.
@@ -12563,6 +12648,10 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
             "why": w.dropped,
         })).collect::<Vec<Value>>(),
         "modelled": modelled,
+        "unexplained": found.unexplained.iter().map(|(lo, hi, n)| json!({
+            "box": [[round(lo[0]), round(lo[1])], [round(hi[0]), round(hi[1])]],
+            "points": n,
+        })).collect::<Vec<Value>>(),
         "columns": found.columns.iter().enumerate().map(|(i, k)| json!({
             "key": found.walls.len() + i + 1,
             "at": [round(k.at[0]), round(k.at[1])],
