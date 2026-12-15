@@ -69,10 +69,19 @@ fn write_whole(path: &std::path::Path, text: &str) {
     std::fs::rename(&part, path).unwrap();
 }
 
+/// Presses a button that starts a read on its own thread, then [`wait`]s for it: while it reads the window repaints for its
+/// progress, so it is stepped, never run until still (which a fast build's read outlasts).
+fn start(h: &mut Harness<BimApp>, label: &str) {
+    h.get_by_label(label).click();
+    h.step();
+    wait(h);
+}
+
 /// Runs the window until the read on its own thread has answered.
 fn wait(h: &mut Harness<BimApp>) {
     for _ in 0..600 {
-        h.run();
+        // A read still going asks for a repaint each frame: steps enough to take its answer, not a window at rest.
+        let _ = h.try_run();
         if h.state().scan_to_model.as_ref().is_some_and(|d| d.job.is_none()) {
             return;
         }
@@ -95,8 +104,7 @@ fn scan_to_model_proposes_storeys_and_walls_and_builds_the_kept_ones_in_one_step
     press(&mut h, "Scan to Model");
     assert!(h.state().scan_to_model.is_some());
     // Storeys: the floor at 0, where a level stands already.
-    press(&mut h, "Find Storeys");
-    wait(&mut h);
+    start(&mut h, "Find Storeys");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.storeys.len(), 1, "{:?} {:?}", d.storeys, d.message);
     assert!(d.storeys[0].elevation.abs() < 20.0 && d.storeys[0].level.is_some(), "{:?}", d.storeys);
@@ -107,8 +115,7 @@ fn scan_to_model_proposes_storeys_and_walls_and_builds_the_kept_ones_in_one_step
     // Walls: the room's four, proposed; nothing built yet.
     press(&mut h, "2 Walls");
     let before = walls(&h);
-    press(&mut h, "Find Walls");
-    wait(&mut h);
+    start(&mut h, "Find Walls");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.walls.len(), 4, "{:?} {:?}", d.walls, d.message);
     assert!(d.walls.iter().all(|w| (w.thickness - 200.0).abs() <= 20.0 && w.choice == Choice::Open), "{:?}", d.walls);
@@ -164,8 +171,7 @@ fn scan_to_model_shows_the_proposed_walls_in_the_3d_view_as_tall_as_they_would_b
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "2 Walls");
-    press(&mut h, "Find Walls");
-    wait(&mut h);
+    start(&mut h, "Find Walls");
     h.state_mut().open_sheet(Sheet::View3D);
     for _ in 0..20 {
         h.run();
@@ -205,8 +211,7 @@ fn scan_to_model_lists_a_column_among_the_walls_and_builds_it_with_them() {
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "2 Walls");
-    press(&mut h, "Find Walls");
-    wait(&mut h);
+    start(&mut h, "Find Walls");
     // The four walls and the column, in one list.
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.walls.len(), 5, "{:?} {:?}", d.walls, d.message);
@@ -229,8 +234,7 @@ fn scan_to_model_picks_the_row_of_a_wall_clicked_on_the_plan_or_in_the_3d_view()
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "2 Walls");
-    press(&mut h, "Find Walls");
-    wait(&mut h);
+    start(&mut h, "Find Walls");
     for _ in 0..5 {
         h.run();
     }
@@ -314,8 +318,7 @@ fn scan_to_model_proposes_the_roofs_shows_them_on_the_plan_and_builds_the_kept_o
     press(&mut h, "Scan to Model");
     press(&mut h, "3 Roofs");
     let before = roofs(&h);
-    press(&mut h, "Find Roofs");
-    wait(&mut h);
+    start(&mut h, "Find Roofs");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.roofs.len(), 1, "{:?} {:?}", d.roofs, d.message);
     assert_eq!(d.roofs[0].kind, "gable", "{:?}", d.roofs);
@@ -372,8 +375,7 @@ fn scan_to_model_finds_the_ground_draws_its_outline_on_the_plan_and_builds_it_as
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "4 Terrain");
-    press(&mut h, "Find Terrain");
-    wait(&mut h);
+    start(&mut h, "Find Terrain");
     let toposolids =
         |h: &Harness<BimApp>| h.state().session.model.elements.iter().filter(|(_, e)| matches!(e, Element::Toposolid(_))).count();
     let d = h.state().scan_to_model.as_ref().unwrap();
@@ -470,8 +472,7 @@ fn scan_to_model_finds_a_door_in_a_wall_built_draws_it_and_builds_it_when_kept()
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "5 Openings");
-    press(&mut h, "Find Doors and Windows");
-    wait(&mut h);
+    start(&mut h, "Find Doors and Windows");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.openings.len(), 1, "{:?} {:?}", d.openings, d.message);
     let o = &d.openings[0];
@@ -499,8 +500,7 @@ fn scan_to_model_finds_the_floor_the_walls_close_in_and_builds_it_when_kept() {
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "6 Floors");
-    press(&mut h, "Find Floors");
-    wait(&mut h);
+    start(&mut h, "Find Floors");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.floors.len(), 1, "{:?} {:?}", d.floors, d.message);
     let f = &d.floors[0];
@@ -540,8 +540,7 @@ fn scan_to_model_finds_a_sloped_floor_says_how_it_slopes_and_builds_it_sloped_wh
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "6 Floors");
-    press(&mut h, "Find Floors");
-    wait(&mut h);
+    start(&mut h, "Find Floors");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.floors.len(), 1, "{:?} {:?}", d.floors, d.message);
     assert!(h.query_by_label_contains("sloped 1.7°").is_some(), "the row says how it slopes");
@@ -568,8 +567,7 @@ fn scan_to_model_finds_the_ceiling_at_the_height_the_scan_shows_and_builds_it_wh
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "7 Ceilings");
-    press(&mut h, "Find Ceilings");
-    wait(&mut h);
+    start(&mut h, "Find Ceilings");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.ceilings.len(), 1, "{:?} {:?}", d.ceilings, d.message);
     let c = &d.ceilings[0];
@@ -650,8 +648,7 @@ fn scan_to_model_finds_a_stair_between_the_storeys_and_builds_it_with_its_well_w
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "8 Stairs");
-    press(&mut h, "Find Stairs");
-    wait(&mut h);
+    start(&mut h, "Find Stairs");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.stairs.len(), 1, "{:?} {:?}", d.stairs, d.message);
     assert_eq!(d.stairs[0].proposal["risers"], 16, "{:?}", d.stairs[0].proposal);
@@ -735,8 +732,7 @@ fn scan_to_model_in_three_looks() {
         press(&mut h, "Insert");
         press(&mut h, "Scan to Model");
         press(&mut h, "2 Walls");
-        press(&mut h, "Find Walls");
-        wait(&mut h);
+        start(&mut h, "Find Walls");
         press(&mut h, "Next (N)");
         h.run();
         let save = |h: &mut Harness<BimApp>, what: &str| {
@@ -771,8 +767,7 @@ fn find_walls_in_a_room_modelled_in_part_leaves_its_walls_out_counts_what_is_lef
     press(&mut h, "Insert");
     press(&mut h, "Scan to Model");
     press(&mut h, "2 Walls");
-    press(&mut h, "Find Walls");
-    wait(&mut h);
+    start(&mut h, "Find Walls");
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.walls.len(), 3, "{:?} {:?}", d.walls, d.message);
     let (text, _) = d.message.clone().unwrap();
