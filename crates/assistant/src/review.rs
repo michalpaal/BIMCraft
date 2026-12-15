@@ -30,11 +30,17 @@ pub fn walls_prompt(cloud: u64, level: u64, level_name: &str) -> String {
          crowded quarter in smaller boxes still). Each reply lists the walls in that box with their reasons. Look once with a \
          section across the building (from one outer wall to the other) to see the heights. One call at a time: wait for each \
          picture before the next;\n\
-         3) sort every proposed wall by key, from what the pictures show where it lies and from its faces, thickness and \
+         3) a proposal with `slant` is an attic's wall under the roof: upright from `bottom` to `bend` (a knee wall), then leaning \
+         `slant` degrees into the room up to `top`, where a ceiling meets it. Look at it once with a section across it, square to \
+         it through its middle, from a metre behind its line to three metres into the room on its right, heights from the floor \
+         to a metre over its top. It is a wall when the section shows that bent face with the roof behind it; it is not when it \
+         is the roof's own underside, a brace or a rafter, or a stored board;\n\
+         4) sort every proposed wall by key, from what the pictures show where it lies and from its faces, thickness and \
          reasons, as the legend says. Use \"unsure\" only when the picture really can't tell.\n\
          End your reply with one JSON object, nothing after it:\n\
          {{\"real\": [keys of proposals that are walls], \"not\": [keys that are not walls], \"unsure\": [keys you cannot tell], \
-         \"missed\": [{{\"from\": [x, y], \"to\": [x, y]}} for each wall no proposal lies on]}}\n\
+         \"missed\": [{{\"from\": [x, y], \"to\": [x, y]}} for each wall no proposal lies on; a bent one also with \"bend\" and \
+         \"slant\" as a proposal gives them]}}\n\
          Put every key in one of the three lists."
     )
 }
@@ -80,6 +86,7 @@ mod tests {
         let p = walls_prompt(100002, 100003, "Level 3\n");
         assert!(p.contains("element 100002") && p.contains("level 100003 (Level 3)"), "{p}");
         assert!(p.contains("{cloud: 100002, level: 100003, walls: true}") && p.contains("\"missed\""), "{p}");
+        assert!(p.contains("`slant`") && p.contains("section across it"), "{p}");
     }
 
     #[test]

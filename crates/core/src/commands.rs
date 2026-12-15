@@ -490,7 +490,7 @@ pub static ALL: &[Command] = &[
         "scan_accept",
         ui_msg!("Accept Scan Proposals"),
         &[],
-        "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness}], columns?: [{at: \
+        "{levels?: [elevation…], replace_levels?, renumber?, walls?: [{from: [x, y], to: [x, y], thickness, slant?, bottom?, bend?, top?}], columns?: [{at: \
          [x, y], width, depth?, angle?, round?}], level?, height?, roofs?: [roof as scan_roofs gives it], existing?, attach?, terrain?, \
          openings?: [opening as scan_openings gives it], floors?: [floor as scan_floors gives it], ceilings?: [ceiling as scan_ceilings \
          gives it], stairs?: [stair as scan_stairs gives it]} \
@@ -498,7 +498,8 @@ pub static ALL: &[Command] = &[
          (mm) where none stands. With `replace_levels` the project's other levels go, but for those something stands on \
          (listed in `kept`, each with `why`); a scan on one moves to the new level nearest without moving. Unless `renumber` is \
          false, every level named by number (`Level 3`) and each new one is named again by its place from the lowest up among \
-         all the levels, a level the user named keeping its name. It builds \
+         all the levels, a level the user named keeping its name. A slanted wall (`slant` with `bottom` and `top`, as scan_walls \
+         gives it) is built on its inner face's line: upright from `bottom` to `bend`, when given, and leaning from there to `top`. It builds \
          each wall on `level` (the lowest unless given), `height` mm tall (2700 by default; `scan_walls` replies it as \
          `top` less `base`), of a wall type as thick (rounded to 5 mm: one of the project's within 3 mm, or a new \
          `Scan <thickness>`); and each column there, `width` along `angle` degrees by `depth`, or round `width` across, of a \
@@ -537,7 +538,9 @@ pub static ALL: &[Command] = &[
          their bodies touching, over half the storey's height at least) goes to `dropped` as `modelled already`, one where a wall stands along part of it is proposed \
          for the rest (500 mm at least), a column where one stands is left out; `modelled` lists the walls standing there \
          [{id, off (mm, how far its centre line stands to the found wall's left), snap (off by more than 20 mm: scan_snap \
-         would move it)}]",
+         would move it)}]. A slanted wall (an attic's lining under the roof, leaning in up to a ceiling that meets its top, \
+         and the knee wall under it) comes with `slant` (degrees from upright, toward its exterior positive), `bottom`, `top` \
+         and, when it stands upright before it leans, `bend` (elevations, mm); `from` and `to` are then its inner face's line",
         scan_walls,
     ),
     edit(
@@ -12516,7 +12519,7 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
         .iter()
         .enumerate()
         .map(|(i, w)| {
-            json!({
+            let mut v = json!({
                 "key": i + 1,
                 "from": [round(w.from[0]), round(w.from[1])],
                 "to": [round(w.to[0]), round(w.to[1])],
@@ -12528,7 +12531,16 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
                 "confidence": (w.confidence * 100.0).round() / 100.0,
                 "reasons": w.reasons,
                 "open": (w.open * 100.0).round() / 100.0,
-            })
+            });
+            if let Some((bottom, top)) = w.rise.filter(|_| w.slant != 0.0) {
+                v["slant"] = json!(w.slant);
+                v["bottom"] = json!(round(bottom));
+                v["top"] = json!(round(top));
+                if let Some(bend) = w.bend {
+                    v["bend"] = json!(round(bend));
+                }
+            }
+            v
         })
         .collect();
     let mut out = json!({
@@ -12575,7 +12587,8 @@ fn scan_walls(s: &mut Session, p: &Value) -> R {
         let wanted = |i: usize| keys.as_ref().is_none_or(|k| k.contains(&(i as u64 + 1)));
         for (i, w) in found.walls.iter().enumerate() {
             if wanted(i) {
-                made.extend(scan_wall(s, w.from, w.to, w.thickness, level_id, height)?);
+                let slanted = w.rise.filter(|_| w.slant != 0.0).map(|(bottom, top)| (w.slant, bottom, w.bend, top));
+                made.extend(scan_wall(s, w.from, w.to, w.thickness, level_id, height, slanted)?);
             }
         }
         for (i, k) in found.columns.iter().enumerate() {
@@ -12856,10 +12869,41 @@ fn scan_roof(s: &mut Session, c: &str, r: &Value) -> Result<u64, String> {
 
 /// A wall a scan showed, from `from` to `to` on `level` and `height` tall, of a wall type `thickness` thick (rounded to 5 mm):
 /// one of the project's within 3 mm, or a new `Scan <thickness>`. Its ids.
-fn scan_wall(s: &mut Session, from: [f64; 2], to: [f64; 2], thickness: f64, level: u64, height: f64) -> Result<Vec<u64>, String> {
+fn scan_wall(
+    s: &mut Session,
+    from: [f64; 2],
+    to: [f64; 2],
+    thickness: f64,
+    level: u64,
+    height: f64,
+    slanted: Option<(f64, f64, Option<f64>, f64)>,
+) -> Result<Vec<u64>, String> {
     let name = scan_wall_type(s, thickness)?;
-    let r = wall(s, &json!({"points": [from, to], "type": name, "level": level, "height": height}))?;
-    Ok(r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect())
+    let ids = |r: Value| -> Vec<u64> { r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect() };
+    let Some((slant, bottom, bend, top)) = slanted else {
+        return Ok(ids(wall(s, &json!({"points": [from, to], "type": name, "level": level, "height": height}))?));
+    };
+    // Slanted, its inner face on the line: upright from its foot to where it bends (a knee wall), and leaning from there to
+    // its top.
+    let base = s.model.elements.get(level).map_or(0.0, |_| s.model.elevation(s.model.guid(level)));
+    let mut made = Vec::new();
+    let lean_from = match bend.filter(|b| *b - bottom >= 100.0 && top - *b >= 100.0) {
+        Some(bend) => {
+            made.extend(ids(wall(
+                s,
+                &json!({"points": [from, to], "type": name, "level": level, "base_offset": bottom - base, "height": bend - bottom,
+                    "location": "interior-finish"}),
+            )?));
+            bend
+        }
+        None => bottom,
+    };
+    made.extend(ids(wall(
+        s,
+        &json!({"points": [from, to], "type": name, "level": level, "base_offset": lean_from - base, "height": (top - lean_from).max(100.0),
+            "slant": slant, "location": "interior-finish"}),
+    )?));
+    Ok(made)
 }
 
 /// A column a scan showed, at `at` on `level` and `height` tall, `size` (width along `angle` degrees, depth) or round, of a
@@ -14176,7 +14220,33 @@ fn scan_accept(s: &mut Session, p: &Value) -> R {
                 .and_then(Value::as_f64)
                 .filter(|t| t.is_finite() && (10.0..=3000.0).contains(t))
                 .ok_or_else(|| bad(c, format!("a wall's `thickness` is 10 to 3000 mm, got {w}")))?;
-            made.extend(scan_wall(s, from, to, thickness, level_id, height)?);
+            // A slanted one, as scan_walls gives it: its lean and its foot's and top's elevations.
+            let slanted = match w.get("slant") {
+                v if absent(v) => None,
+                _ => {
+                    let slant = w
+                        .get("slant")
+                        .and_then(Value::as_f64)
+                        .filter(|a| a.is_finite() && a.abs() <= 60.0)
+                        .ok_or_else(|| bad(c, format!("a wall's `slant` is degrees, -60 to 60, got {w}")))?;
+                    let z = |k: &str| {
+                        w.get(k)
+                            .and_then(Value::as_f64)
+                            .filter(|z| z.is_finite() && z.abs() <= MAX_COORD)
+                            .ok_or_else(|| bad(c, format!("a slanted wall's `{k}` is an elevation, mm, got {w}")))
+                    };
+                    let (bottom, top) = (z("bottom")?, z("top")?);
+                    if top - bottom < 100.0 {
+                        return Err(bad(c, format!("a slanted wall's `top` stands 100 mm over its `bottom` at least, got {w}")));
+                    }
+                    let bend = match w.get("bend") {
+                        v if absent(v) => None,
+                        _ => Some(z("bend")?).filter(|b| *b > bottom && *b < top),
+                    };
+                    (slant != 0.0).then_some((slant, bottom, bend, top))
+                }
+            };
+            made.extend(scan_wall(s, from, to, thickness, level_id, height, slanted)?);
         }
     }
     let roofs = match p.get("roofs") {

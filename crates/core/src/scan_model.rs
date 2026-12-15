@@ -15,6 +15,7 @@ pub mod floors;
 pub mod look;
 pub mod openings;
 pub mod roofs;
+pub mod slanted;
 pub mod snap;
 pub mod stairs;
 pub mod terrain;
@@ -576,6 +577,14 @@ pub struct WallFound {
     pub dropped: Option<&'static str>,
     /// The share of its length it stands on nothing under its band (0 to 1): high over pillars and posts.
     pub open: f64,
+    /// How far its face leans from upright, degrees, toward its exterior (its left) positive: 0 for an upright wall; an attic's
+    /// lining leans in, toward the room on its right. Its `from` and `to` are then its inner face's line at its foot.
+    pub slant: f64,
+    /// A slanted wall's foot and top, the model's elevations, mm; an upright one stands the storey's height.
+    pub rise: Option<(f64, f64)>,
+    /// Where a slanted wall bends from upright to slanted, the model's elevation, mm: it stands upright from its foot to here
+    /// (an attic's knee wall) and leans on up from here. None where it leans from its foot.
+    pub bend: Option<f64>,
 }
 
 /// A column found standing free: its middle (mm, the model's plan), its width along `angle` (degrees from east) and its depth
@@ -1888,6 +1897,9 @@ pub fn walls(
             reasons,
             dropped: why,
             open: w.open,
+            slant: 0.0,
+            rise: None,
+            bend: None,
         };
         if why.is_some() { dropped.push(found) } else { out.push(found) }
     }
@@ -1908,6 +1920,8 @@ pub fn walls(
             stop_at(w, c);
         }
     }
+    // The slanted walls: an attic's lining, which the band, looking for upright faces, passes by.
+    out.extend(slanted::slanted(model, pc, base, top, min_length, progress)?);
     Ok(Walls {
         walls: out,
         columns,

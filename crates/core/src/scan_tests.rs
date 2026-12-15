@@ -1947,3 +1947,68 @@ fn scan_walls_finds_the_walls_of_two_wings_turned_13_degrees_to_each_other() {
     let straight = walls.iter().filter(|w| (w.from[0] + w.to[0]) / 2.0 < 5000.0 && w.faces == 2).count();
     assert_eq!(straight, 4, "{walls:#?}");
 }
+
+/// An attic room 10 m long (x) and 6 m deep (y), its floor at 0: knee walls 1200 high on y 0 and 6000, a lining rising from
+/// each at 45° to a flat ceiling at 2600 between y 1400 and 4600, the gables upright on x 0 and 10000. Over the ceiling the
+/// roof's underside, 300 behind each lining, runs on up to a ridge at 4800: the roof, never a wall.
+fn attic_room() -> Vec<Face> {
+    vec![
+        level(0.0, 0.0, 10_000.0, 6000.0, 0.0),
+        wall(0.0, 0.0, 10_000.0, 0.0, 0.0, 1200.0),
+        wall(0.0, 6000.0, 10_000.0, 6000.0, 0.0, 1200.0),
+        face([0.0, 0.0, 1200.0], [10_000.0, 0.0, 0.0], [0.0, 1400.0, 1400.0]),
+        face([0.0, 6000.0, 1200.0], [10_000.0, 0.0, 0.0], [0.0, -1400.0, 1400.0]),
+        level(0.0, 1400.0, 10_000.0, 4600.0, 2600.0),
+        wall(0.0, 0.0, 0.0, 6000.0, 0.0, 2600.0),
+        wall(10_000.0, 0.0, 10_000.0, 6000.0, 0.0, 2600.0),
+        // The roof over the ceiling: from 2900 up to the ridge on y 3000.
+        face([0.0, 1276.0, 2900.0], [10_000.0, 0.0, 0.0], [0.0, 1724.0, 1724.0]),
+        face([0.0, 4724.0, 2900.0], [10_000.0, 0.0, 0.0], [0.0, -1724.0, 1724.0]),
+    ]
+}
+
+#[test]
+fn scan_walls_proposes_an_attic_s_slanted_lining_as_a_slanted_wall_but_not_the_roof_over_its_ceiling_and_scan_accept_builds_it() {
+    let mut s = Session::new();
+    let pts = points(&attic_room(), 25.0);
+    let path = xyz("slanted", "attic.xyz", &pts);
+    let id = run(&mut s, "point_cloud", json!({"path": path, "origin": "file", "index": false}))["id"].as_u64().unwrap();
+    let ground = s.model.levels().into_iter().min_by(|a, b| a.1.elevation.total_cmp(&b.1.elevation)).map(|(id, _)| id).unwrap();
+    let r = run(&mut s, "scan_walls", json!({"cloud": id, "level": ground}));
+    let slanted: Vec<&Value> = r["walls"].as_array().unwrap().iter().filter(|w| w["slant"].as_f64().is_some_and(|a| a != 0.0)).collect();
+    assert_eq!(slanted.len(), 2, "the two linings, not the roof: {:#}", r["walls"]);
+    for w in &slanted {
+        let (from, to) = (&w["from"], &w["to"]);
+        let y = from[1].as_f64().unwrap();
+        // Along the room, on the knee wall's face where the lining starts; leaning in, toward the room, 45°.
+        assert!((y.abs() <= 60.0 || (y - 6000.0).abs() <= 60.0) && (to[1].as_f64().unwrap() - y).abs() <= 60.0, "{w}");
+        assert!((to[0].as_f64().unwrap() - from[0].as_f64().unwrap()).abs() >= 9000.0, "{w}");
+        assert!((w["slant"].as_f64().unwrap() + 45.0).abs() <= 3.0, "{w}");
+        // Upright from the floor to the knee wall's top, where it bends, and slanted on up to the ceiling.
+        let z = |k: &str| w[k].as_f64().unwrap_or(f64::NAN);
+        assert!(z("bottom").abs() <= 80.0 && (z("bend") - 1200.0).abs() <= 80.0 && (z("top") - 2600.0).abs() <= 80.0, "{w}");
+        // The room lies to its right, as an inner face's room does: its exterior, the left, is behind the lining.
+        let (dx, dy) = (to[0].as_f64().unwrap() - from[0].as_f64().unwrap(), to[1].as_f64().unwrap() - y);
+        let left = [-dy, dx];
+        assert!(if y < 3000.0 { left[1] < 0.0 } else { left[1] > 0.0 }, "{w}");
+    }
+    // Built as they were found: each an upright knee wall to the bend and a slanted wall on it to the ceiling, their inner faces
+    // on the line.
+    let kept: Vec<Value> = slanted.iter().map(|w| (*w).clone()).collect();
+    let made = run(&mut s, "scan_accept", json!({"walls": kept, "level": ground}));
+    let ids: Vec<u64> = made["made"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    assert_eq!(ids.len(), 4, "{made}");
+    let (mut upright, mut leaning) = (0, 0);
+    for id in ids {
+        let w = s.model.wall(id).unwrap();
+        let (base, top) = (s.model.base_z(w), s.model.top_z(w));
+        if w.slant == 0.0 {
+            assert!(base.abs() <= 80.0 && (top - 1200.0).abs() <= 80.0, "{base} {top}");
+            upright += 1;
+        } else {
+            assert!((w.slant + 45.0).abs() <= 3.0 && (base - 1200.0).abs() <= 80.0 && (top - 2600.0).abs() <= 80.0, "{}", w.slant);
+            leaning += 1;
+        }
+    }
+    assert_eq!((upright, leaning), (2, 2));
+}

@@ -95,6 +95,11 @@ pub(crate) struct WallRow {
     pub(crate) column: Option<ColumnShape>,
     /// What the assistant said of it, when asked.
     pub(crate) ai: Option<Verdict>,
+    /// A slanted wall's lean from upright, degrees (0 upright), its foot's and top's elevations, and where it bends from
+    /// upright to slanted, if it does: an attic's knee wall and lining.
+    pub(crate) slant: f64,
+    pub(crate) rise: Option<(f64, f64)>,
+    pub(crate) bend: Option<f64>,
 }
 
 /// A roof `scan_roofs` proposed.
@@ -631,6 +636,20 @@ pub(crate) fn storey_rows(r: &Value) -> Vec<StoreyRow> {
         .collect()
 }
 
+/// A wall kept, as `scan_accept` builds it: a slanted one with its lean, its foot, top and bend.
+fn wall_kept(w: &WallRow) -> Value {
+    let mut v = json!({"from": w.from, "to": w.to, "thickness": w.thickness});
+    if let Some((bottom, top)) = w.rise.filter(|_| w.slant != 0.0) {
+        v["slant"] = json!(w.slant);
+        v["bottom"] = json!(bottom);
+        v["top"] = json!(top);
+        if let Some(bend) = w.bend {
+            v["bend"] = json!(bend);
+        }
+    }
+    v
+}
+
 /// `scan_walls`' reply as rows, least sure first.
 pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
     let mut rows: Vec<WallRow> = r["walls"]
@@ -649,6 +668,9 @@ pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
             choice: Choice::Open,
             column: None,
             ai: None,
+            slant: w.get("slant").and_then(Value::as_f64).unwrap_or(0.0),
+            rise: w.get("bottom").and_then(Value::as_f64).zip(w.get("top").and_then(Value::as_f64)),
+            bend: w.get("bend").and_then(Value::as_f64),
         })
         .collect();
     // The columns, as walls their width long and their depth thick, along their angle.
@@ -668,6 +690,9 @@ pub(crate) fn wall_rows(r: &Value) -> Vec<WallRow> {
             choice: Choice::Open,
             column: Some(ColumnShape { at, angle, round: k.get("round").and_then(Value::as_bool).unwrap_or(false) }),
             ai: None,
+            slant: 0.0,
+            rise: None,
+            bend: None,
         }
     }));
     rows.sort_by(|a, b| a.confidence.total_cmp(&b.confidence).then(b.length.total_cmp(&a.length)));
@@ -1084,8 +1109,7 @@ impl BimApp {
             }
             Step::Walls => {
                 let kept = || d.walls.iter().filter(|w| w.choice == Choice::Accept);
-                let walls: Vec<Value> =
-                    kept().filter(|w| w.column.is_none()).map(|w| json!({"from": w.from, "to": w.to, "thickness": w.thickness})).collect();
+                let walls: Vec<Value> = kept().filter(|w| w.column.is_none()).map(wall_kept).collect();
                 let columns: Vec<Value> = kept()
                     .filter_map(|w| {
                         let k = w.column?;
@@ -1630,7 +1654,7 @@ impl BimApp {
                                         sure(w.confidence),
                                     ),
                                     None => format!(
-                                        "#{}  {}  ·  {} {}  ·  {} {}  ·  {}",
+                                        "#{}  {}  ·  {} {}  ·  {} {}  ·  {}{}",
                                         w.key,
                                         m.units.with_unit(w.length),
                                         t("thick"),
@@ -1638,6 +1662,15 @@ impl BimApp {
                                         w.faces,
                                         t(if w.faces == 1 { msg!("face") } else { msg!("faces") }),
                                         sure(w.confidence),
+                                        if w.slant == 0.0 {
+                                            String::new()
+                                        } else {
+                                            let lean = tf("slanted {}°", &[&w.slant.abs().to_string()]);
+                                            match w.bend {
+                                                Some(b) => format!("  ·  {}, {}", tf("bends at {}", &[&m.units.with_unit(b)]), lean),
+                                                None => format!("  ·  {lean}"),
+                                            }
+                                        },
                                     ),
                                 };
                                 let row = ui.horizontal(|ui| {
@@ -1975,44 +2008,46 @@ impl BimApp {
         let bottom = m.elevation(level);
         let top = bottom + d.height;
         for (i, w) in d.walls.iter().enumerate() {
-            let plan = outline(w);
-            let sides = plan.len();
-            if sides < 3 {
-                continue;
-            }
-            let low: Vec<egui::Pos2> = plan.iter().map(|q| screen([q[0], q[1], bottom])).collect();
-            let high: Vec<egui::Pos2> = plan.iter().map(|q| screen([q[0], q[1], top])).collect();
-            if low.iter().chain(&high).any(|q| !q.is_finite()) {
-                continue;
-            }
-            let current = d.current == Some(i);
-            let colour = if current { pal().accent } else { ink(w.choice, w.confidence) };
-            let fill = colour.gamma_multiply(if current { 0.35 } else { 0.2 });
-            let mut mesh = egui::Mesh::default();
-            let mut quad = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, e: egui::Pos2| {
-                let k = mesh.vertices.len() as u32;
-                for q in [a, b, c, e] {
-                    mesh.colored_vertex(q, fill);
+            for (foot, head) in bodies(w, bottom, top) {
+                let sides = foot.len();
+                if sides < 3 {
+                    continue;
                 }
-                mesh.add_triangle(k, k + 1, k + 2);
-                mesh.add_triangle(k, k + 2, k + 3);
-            };
-            for j in 1..sides - 1 {
-                quad(high[0], high[j], high[j + 1], high[j + 1]);
+                let low: Vec<egui::Pos2> = foot.iter().map(|q| screen(*q)).collect();
+                let high: Vec<egui::Pos2> = head.iter().map(|q| screen(*q)).collect();
+                if low.iter().chain(&high).any(|q| !q.is_finite()) {
+                    continue;
+                }
+                let current = d.current == Some(i);
+                let colour = if current { pal().accent } else { ink(w.choice, w.confidence) };
+                let fill = colour.gamma_multiply(if current { 0.35 } else { 0.2 });
+                let mut mesh = egui::Mesh::default();
+                let mut quad = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, e: egui::Pos2| {
+                    let k = mesh.vertices.len() as u32;
+                    for q in [a, b, c, e] {
+                        mesh.colored_vertex(q, fill);
+                    }
+                    mesh.add_triangle(k, k + 1, k + 2);
+                    mesh.add_triangle(k, k + 2, k + 3);
+                };
+                for j in 1..sides - 1 {
+                    quad(high[0], high[j], high[j + 1], high[j + 1]);
+                }
+                for j in 0..sides {
+                    let k = (j + 1) % sides;
+                    quad(low[j], low[k], high[k], high[j]);
+                }
+                p.add(egui::Shape::mesh(mesh));
+                let edge = Stroke::new(if current { 2.0 } else { 1.0 }, colour);
+                p.add(egui::Shape::closed_line(low.clone(), edge));
+                p.add(egui::Shape::closed_line(high.clone(), edge));
+                for (a, b) in low.iter().zip(&high) {
+                    p.line_segment([*a, *b], edge);
+                }
             }
-            for j in 0..sides {
-                let k = (j + 1) % sides;
-                quad(low[j], low[k], high[k], high[j]);
-            }
-            p.add(egui::Shape::mesh(mesh));
-            let edge = Stroke::new(if current { 2.0 } else { 1.0 }, colour);
-            p.add(egui::Shape::closed_line(low.clone(), edge));
-            p.add(egui::Shape::closed_line(high.clone(), edge));
-            for (a, b) in low.iter().zip(&high) {
-                p.line_segment([*a, *b], edge);
-            }
-            if current {
-                let at = screen([(w.from[0] + w.to[0]) / 2.0, (w.from[1] + w.to[1]) / 2.0, top]);
+            if d.current == Some(i) {
+                let z = w.rise.filter(|_| w.slant != 0.0).map_or(top, |r| r.1);
+                let at = screen([(w.from[0] + w.to[0]) / 2.0, (w.from[1] + w.to[1]) / 2.0, z]);
                 p.text(at - vec2(0.0, 10.0), Align2::CENTER_BOTTOM, format!("#{}", w.key), FontId::proportional(13.0), pal().accent);
             }
         }
@@ -2083,25 +2118,26 @@ impl BimApp {
         let top = bottom + d.height;
         let mut best: Option<(f64, usize)> = None;
         for (i, w) in d.walls.iter().enumerate() {
-            let plan = outline(w);
-            let sides = plan.len();
-            if sides < 3 {
-                continue;
-            }
-            let low: Vec<(egui::Pos2, f64)> = plan.iter().map(|q| screen([q[0], q[1], bottom])).collect();
-            let high: Vec<(egui::Pos2, f64)> = plan.iter().map(|q| screen([q[0], q[1], top])).collect();
-            if low.iter().chain(&high).any(|(q, z)| !q.is_finite() || !z.is_finite()) {
-                continue;
-            }
-            let mut triangles: Vec<[(egui::Pos2, f64); 3]> = (1..sides - 1).map(|j| [high[0], high[j], high[j + 1]]).collect();
-            for j in 0..sides {
-                let k = (j + 1) % sides;
-                triangles.push([low[j], low[k], high[k]]);
-                triangles.push([low[j], high[k], high[j]]);
-            }
-            for z in triangles.iter().filter_map(|t| nearness(t, at)) {
-                if best.is_none_or(|b| z > b.0) {
-                    best = Some((z, i));
+            for (foot, head) in bodies(w, bottom, top) {
+                let sides = foot.len();
+                if sides < 3 {
+                    continue;
+                }
+                let low: Vec<(egui::Pos2, f64)> = foot.iter().map(|q| screen(*q)).collect();
+                let high: Vec<(egui::Pos2, f64)> = head.iter().map(|q| screen(*q)).collect();
+                if low.iter().chain(&high).any(|(q, z)| !q.is_finite() || !z.is_finite()) {
+                    continue;
+                }
+                let mut triangles: Vec<[(egui::Pos2, f64); 3]> = (1..sides - 1).map(|j| [high[0], high[j], high[j + 1]]).collect();
+                for j in 0..sides {
+                    let k = (j + 1) % sides;
+                    triangles.push([low[j], low[k], high[k]]);
+                    triangles.push([low[j], high[k], high[j]]);
+                }
+                for z in triangles.iter().filter_map(|t| nearness(t, at)) {
+                    if best.is_none_or(|b| z > b.0) {
+                        best = Some((z, i));
+                    }
                 }
             }
         }
@@ -2361,6 +2397,33 @@ fn roof_at(d: &ScanToModel, at: egui::Pos2, reach: f32, screen: &dyn Fn([f64; 3]
 }
 
 /// A proposal's outline on the plan: a round column as sixteen sides round its middle, anything else as its rectangle.
+/// A wall proposal's bodies in 3D, each its outline at its foot and at its head: an upright one from `bottom` to `top`; a
+/// slanted one behind its inner face's line, upright to its bend and leaning on into the room (to its right) up to its top.
+pub(crate) fn bodies(w: &WallRow, bottom: f64, top: f64) -> Vec<(Vec<[f64; 3]>, Vec<[f64; 3]>)> {
+    let at = |ring: &[[f64; 2]], z: f64, shift: [f64; 2]| ring.iter().map(|q| [q[0] + shift[0], q[1] + shift[1], z]).collect::<Vec<_>>();
+    let Some((foot, head)) = w.rise.filter(|_| w.slant != 0.0 && w.column.is_none()) else {
+        let plan = outline(w);
+        return vec![(at(&plan, bottom, [0.0; 2]), at(&plan, top, [0.0; 2]))];
+    };
+    let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
+    let l = dx.hypot(dy);
+    if !(l > 0.0) {
+        return Vec::new();
+    }
+    let left = [-dy / l * w.thickness, dx / l * w.thickness];
+    let plan = [w.from, w.to, [w.to[0] + left[0], w.to[1] + left[1]], [w.from[0] + left[0], w.from[1] + left[1]]];
+    let bend = w.bend.unwrap_or(foot).clamp(foot, head);
+    let mut out = Vec::new();
+    if bend > foot {
+        out.push((at(&plan, foot, [0.0; 2]), at(&plan, bend, [0.0; 2])));
+    }
+    // Leaning in: to its right, as far as it rises times the lean's tangent.
+    let run = (head - bend) * w.slant.abs().to_radians().tan();
+    let right = [dy / l * run, -dx / l * run];
+    out.push((at(&plan, bend, [0.0; 2]), at(&plan, head, right)));
+    out
+}
+
 fn outline(w: &WallRow) -> Vec<[f64; 2]> {
     let (dx, dy) = (w.to[0] - w.from[0], w.to[1] - w.from[1]);
     let l = dx.hypot(dy);

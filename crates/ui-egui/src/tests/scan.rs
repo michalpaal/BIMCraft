@@ -883,3 +883,39 @@ fn a_storey_found_where_a_level_stands_is_kept_and_delete_the_other_levels_spare
     let d = h.state().scan_to_model.as_ref().unwrap();
     assert_eq!(d.storeys[0].choice, Choice::Made);
 }
+
+#[test]
+fn a_slanted_wall_s_row_says_where_it_bends_and_how_it_leans_and_create_builds_its_knee_and_its_slant() {
+    let mut h = app("");
+    h.state_mut().session.execute("point_cloud", &json!({"path": room(), "origin": "file"})).unwrap();
+    h.run();
+    press(&mut h, "Insert");
+    press(&mut h, "Scan to Model");
+    press(&mut h, "2 Walls");
+    let level = h.state().session.model.levels().into_iter().find(|(_, l)| l.elevation.abs() < 1.0).map(|(id, _)| id).unwrap();
+    let reply = json!({"walls": [{"key": 1, "from": [0, 0], "to": [6000, 0], "length": 6000, "thickness": 200, "faces": 1,
+        "confidence": 0.6, "reasons": ["slanted"], "slant": -45.0, "bottom": 0, "bend": 1200, "top": 2600}]});
+    {
+        let d = h.state_mut().scan_to_model.as_mut().unwrap();
+        d.walls = crate::scan::wall_rows(&reply);
+        d.walls_level = Some(level);
+        d.level = Some(level);
+        d.walls[0].choice = Choice::Accept;
+    }
+    h.run();
+    let w = &h.state().scan_to_model.as_ref().unwrap().walls[0];
+    assert_eq!((w.slant, w.bend, w.rise), (-45.0, Some(1200.0), Some((0.0, 2600.0))));
+    assert!(h.query_by_label_contains("bends at").is_some() && h.query_by_label_contains("45°").is_some());
+    // In a view, upright to its bend and leaning on into the room, to the right of its line (south, here), as far as it rises.
+    let bodies = crate::scan::bodies(w, 0.0, 2700.0);
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].0.iter().all(|q| q[2] == 0.0) && bodies[0].1.iter().all(|q| q[2] == 1200.0), "{bodies:?}");
+    let shift = bodies[1].1[0][1] - bodies[1].0[0][1];
+    assert!((shift + 1400.0).abs() < 1.0 && bodies[1].1[0][2] == 2600.0, "{bodies:?}");
+    press(&mut h, "Create 1 Walls");
+    let m = &h.state().session.model;
+    let mut made: Vec<(f64, f64, f64)> =
+        m.elements.keys().filter_map(|id| m.wall(*id)).map(|w| (w.slant, m.base_z(w).round(), m.top_z(w).round())).collect();
+    made.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(made, vec![(0.0, 0.0, 1200.0), (-45.0, 1200.0, 2600.0)], "{:?}", h.state().scan_to_model.as_ref().unwrap().message);
+}
