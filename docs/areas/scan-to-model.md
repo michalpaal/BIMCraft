@@ -612,7 +612,9 @@ of the repository.
 | `qwen3-vl:8b`, local | | 10% | none | one | nothing |
 
 Haiku also ran clean on the palace's other three storeys, on a small modern house (Radošiná: 55 proposals, 3 left unsure) and on
-a school whose walls the project mostly held (Bánovce: two proposals, and a wall outside the model it named as missed). Sonnet
+a school whose walls the project mostly held (Bánovce: two proposals, and a wall outside the model it named as missed). On the attic's full scan
+(9.5 GB of index, rather than the subsampled one the table's are from) the finder made 58 proposals and Haiku sorted 95% of
+those it could tell, two left unsure, none wrong, in a minute and a half. Sonnet
 also named ten stretches of outer wall the finder left out, all real. The local model, with Ollama on a 24 GB card and its context
 raised to 64k, drives the tools but calls nearly everything not a wall: good for working on the flow, not for the judgement.
 
